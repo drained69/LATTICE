@@ -1,0 +1,112 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Address, Keypair, xdr } from "@stellar/stellar-sdk";
+import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  ClassicalKey,
+  MlDsaKey,
+  authDigest,
+  authPayloadScVal,
+  compareScVal,
+  guardParamsScVal,
+  addr,
+  bytes,
+  i128,
+  keyCommitment,
+  countInvocations,
+  fromKeyFile,
+  toKeyFile,
+  newOwnerKeys,
+} from "../index.js";
+import { scValToNative } from "@stellar/stellar-sdk";
+
+const C1 = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const C2 = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+test("ML-DSA key commitment matches the Rust implementation (cross vector)", () => {
+  const key = new MlDsaKey(44, new Uint8Array(32).fill(7));
+  assert.equal(Buffer.from(key.keyData()).toString("hex"), "2c86c769d3b468de487eb9a09f242f7fa0b997a07ef4ded49627e7bf9539f28b62");
+});
+
+test("commitment is level || sha256(public key)", () => {
+  const key = MlDsaKey.generate(65);
+  const kd = key.keyData();
+  assert.equal(kd.length, 33);
+  assert.equal(kd[0], 65);
+  assert.deepEqual(kd.slice(1), sha256(key.publicKey));
+  assert.deepEqual(keyCommitment(65, key.publicKey), kd);
+});
+
+test("sigData is public key || signature and verifies only with the LATTICE context", () => {
+  for (const level of [44, 65, 87] as const) {
+    const key = MlDsaKey.generate(level);
+    const msg = sha256(new TextEncoder().encode("payload"));
+    const sd = key.sigData(msg);
+    const lens = { 44: [1312, 2420], 65: [1952, 3309], 87: [2592, 4627] }[level];
+    assert.equal(sd.length, lens[0] + lens[1]);
+    assert.deepEqual(sd.slice(0, lens[0]), key.publicKey);
+    assert.ok(key.verify(msg, sd));
+    assert.ok(!key.verify(sha256(msg), sd));
+  }
+});
+
+test("key files round-trip", () => {
+  const keys = newOwnerKeys(44);
+  const back = fromKeyFile(JSON.parse(JSON.stringify(toKeyFile(keys))));
+  assert.deepEqual(back.pq.publicKey, keys.pq.publicKey);
+  assert.equal(back.classical.keypair.publicKey(), keys.classical.keypair.publicKey());
+});
+
+test("classical key signs raw messages with ed25519", () => {
+  const k = ClassicalKey.generate();
+  const msg = new Uint8Array(32).fill(1);
+  assert.ok(Keypair.fromPublicKey(k.keypair.publicKey()).verify(Buffer.from(msg), Buffer.from(k.sign(msg))));
+});
+
+test("AuthPayload encodes as a sorted map with sorted signers", () => {
+  const sA = { kind: "external" as const, verifier: C2, keyData: new Uint8Array(32) };
+  const sB = { kind: "external" as const, verifier: C1, keyData: new Uint8Array(33) };
+  const v = authPayloadScVal([[sA, new Uint8Array([1])], [sB, new Uint8Array([2])]], [0]);
+  assert.equal(v.type, "scvMap");
+  const m = (v as Extract<xdr.ScVal, { type: "scvMap" }>).map!;
+  assert.deepEqual(m.map((e) => scValToNative(e.key)), ["context_rule_ids", "signers"]);
+  const signers = (m[1].val as Extract<xdr.ScVal, { type: "scvMap" }>).map!;
+  for (let i = 1; i < signers.length; i++) assert.ok(compareScVal(signers[i - 1].key, signers[i].key) < 0);
+});
+
+test("guard params use the contract's field names", () => {
+  const v = guardParamsScVal({ pqVerifier: C1, limits: { [C2]: 5n, [C1]: 7n }, windowSecs: 3600 });
+  const native = scValToNative(v);
+  assert.deepEqual(Object.keys(native).sort(), ["classical_allowlist", "limits", "pq_verifier", "sensitive_fns", "window_secs"]);
+  assert.equal(native.window_secs, 3600n);
+});
+
+test("i128 encodes negatives and large values", () => {
+  for (const n of [0n, 1n, -1n, 10n ** 30n, -(10n ** 30n)]) assert.equal(scValToNative(i128(n)), n);
+});
+
+test("address ordering follows the host: accounts before contracts, then bytes", () => {
+  const g = addr(Keypair.random().publicKey());
+  assert.ok(compareScVal(g, addr(C1)) < 0);
+  const [a, b] = [addr(C1), addr(C2)];
+  assert.equal(Math.sign(compareScVal(a, b)), -Math.sign(compareScVal(b, a)));
+  assert.ok(compareScVal(bytes(new Uint8Array([1])), bytes(new Uint8Array([1, 0]))) < 0);
+});
+
+test("auth digest binds the account", () => {
+  const p = new Uint8Array(32).fill(3);
+  assert.notDeepEqual(authDigest(C1, p, [0]), authDigest(C2, p, [0]));
+  assert.notDeepEqual(authDigest(C1, p, [0]), authDigest(C1, p, [0, 0]));
+});
+
+test("countInvocations counts the whole tree", () => {
+  const leaf = (n: string) =>
+    new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({ contractAddress: Address.fromString(C1).toScAddress(), functionName: n, args: [] }),
+      ),
+      subInvocations: [],
+    });
+  const root = new xdr.SorobanAuthorizedInvocation({ function: leaf("a").function, subInvocations: [leaf("b"), leaf("c")] });
+  assert.equal(countInvocations(root), 3);
+});

@@ -155,3 +155,22 @@ fn verification_cost_report() {
         assert!(cpu < 40_000_000, "ML-DSA-{level} too expensive: {cpu}");
     }
 }
+
+/// Cross-implementation vector shared with sdk/src/test/sdk.test.ts: the
+/// ML-DSA-44 key derived from seed [7; 32] must commit to the same key data
+/// in Rust (RustCrypto ml-dsa) and TypeScript (@noble/post-quantum).
+#[test]
+fn cross_implementation_vector() {
+    let e = Env::default();
+    let sk = SigningKey::<MlDsa44>::from_seed(&[7u8; 32].into());
+    let pk = sk.expanded_key().verifying_key().encode().to_vec();
+    let kd = key_data_for(&e, 44, &pk);
+    let mut hex = std::string::String::new();
+    for b in kd.iter() {
+        hex.push_str(&std::format!("{b:02x}"));
+    }
+    std::println!("ML-DSA-44 seed [7;32] key_data = {hex}");
+    assert_eq!(hex, CROSS_VECTOR_KEY_DATA);
+}
+
+const CROSS_VECTOR_KEY_DATA: &str = "2c86c769d3b468de487eb9a09f242f7fa0b997a07ef4ded49627e7bf9539f28b62";

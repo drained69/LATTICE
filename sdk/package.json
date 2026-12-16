@@ -1,0 +1,33 @@
+{
+  "name": "lattice-sdk",
+  "version": "0.1.0",
+  "description": "LATTICE: post-quantum (ML-DSA) security for Stellar smart accounts. SDK, CLI and quantum readiness scanner.",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "bin": {
+    "lattice": "dist/cli.js",
+    "stellar-lattice": "dist/cli.js"
+  },
+  "files": ["dist", "../wasm"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "test": "node --test dist/test/*.test.js",
+    "lattice": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.0.0",
+    "@noble/post-quantum": "^0.8.0",
+    "@stellar/stellar-sdk": "^17.4.0",
+    "commander": "^14.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "~5.9.0"
+  }
+}
