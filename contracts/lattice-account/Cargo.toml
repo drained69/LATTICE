@@ -1,0 +1,18 @@
+[package]
+name = "lattice-account"
+description = "LATTICE smart account: an OpenZeppelin smart account wired for classical + post-quantum signers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+# OpenZeppelin stellar-accounts 0.8 is built on soroban-sdk 28. The other
+# LATTICE contracts use soroban-sdk 30; they talk to this one only through
+# contract calls, so the versions never mix inside one contract.
+[dependencies]
+soroban-sdk = "=28.0.0"
+stellar-accounts = "=0.8.0"
