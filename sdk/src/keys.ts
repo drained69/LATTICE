@@ -80,7 +80,7 @@ export class ClassicalKey {
     return new Uint8Array(this.keypair.rawPublicKey());
   }
   sign(message: Uint8Array): Uint8Array {
-    return new Uint8Array(this.keypair.sign(Buffer.from(message)));
+    return new Uint8Array(this.keypair.sign(message as Buffer));
   }
 }
 
@@ -130,9 +130,12 @@ export function concat(...parts: Uint8Array[]): Uint8Array {
 }
 
 export function toHex(b: Uint8Array): string {
-  return Buffer.from(b).toString("hex");
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 export function fromHex(h: string): Uint8Array {
-  return new Uint8Array(Buffer.from(h, "hex"));
+  if (h.length % 2 || /[^0-9a-f]/i.test(h)) throw new Error("invalid hex");
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(2 * i, 2 * i + 2), 16);
+  return out;
 }

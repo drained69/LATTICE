@@ -37,14 +37,17 @@ export const NETWORKS: Record<NetworkName, NetworkConfig> = {
   },
 };
 
+const env = (k: string): string | undefined =>
+  typeof process !== "undefined" && process.env ? process.env[k] : undefined;
+
 export function network(name?: string): NetworkConfig {
-  const n = (name ?? process.env.LATTICE_NETWORK ?? "testnet") as NetworkName;
+  const n = (name ?? env("LATTICE_NETWORK") ?? "testnet") as NetworkName;
   const cfg = NETWORKS[n];
   if (!cfg) throw new Error(`Unknown network "${n}". Use testnet, mainnet or local.`);
   return {
     ...cfg,
-    rpcUrl: process.env.LATTICE_RPC_URL ?? cfg.rpcUrl,
-    horizonUrl: process.env.LATTICE_HORIZON_URL ?? cfg.horizonUrl,
+    rpcUrl: env("LATTICE_RPC_URL") ?? cfg.rpcUrl,
+    horizonUrl: env("LATTICE_HORIZON_URL") ?? cfg.horizonUrl,
   };
 }
 

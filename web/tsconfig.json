@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": false,
+    "types": [
+      "vite/client",
+      "node"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "lattice-sdk": [
+        "../sdk/src/index.ts"
+      ],
+      "@stellar/stellar-sdk": [
+        "./node_modules/@stellar/stellar-sdk"
+      ],
+      "@noble/*": [
+        "./node_modules/@noble/*"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "../sdk/src/index.ts"
+  ]
+}

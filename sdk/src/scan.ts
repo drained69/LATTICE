@@ -182,7 +182,7 @@ export class Scanner {
     let fns: string[] = [];
     try {
       const wasm = await this.client.rpc.getContractWasmByContractId(address);
-      const spec = contract.Spec.fromWasm(Buffer.from(wasm));
+      const spec = contract.Spec.fromWasm(wasm);
       fns = spec.funcs().map((f) => f.name.toString());
     } catch {
       /* spec unavailable */
@@ -246,7 +246,7 @@ export class Scanner {
       for (const s of rule.signers) {
         if (Array.isArray(s) && s[0] === "External") {
           const verifier = s[1] as string;
-          const keyData = s[2] as Buffer;
+          const keyData = s[2] as Uint8Array;
           if (keyData?.length === 33 && [44, 65, 87].includes(keyData[0]) && (await this.isLatticeVerifier(verifier))) {
             pqSigners.push(`ML-DSA-${keyData[0]}`);
           }
@@ -334,11 +334,6 @@ export class Scanner {
       if (e.val.type === "scvAddress") admins.set(Address.fromScVal(e.val).toString(), `storage:${keyName}`);
     }
 
-    if (upgradeable) {
-      r.findings.push({ severity: "high", title: "Upgradeable code", detail: "The contract has an upgrade function: whoever controls it can replace the code and everything it holds." });
-    } else {
-      r.findings.push({ severity: "good", title: "No upgrade function", detail: "The code cannot be replaced." });
-    }
 
     let worst = 100;
     for (const [admin, via] of admins) {
@@ -353,6 +348,18 @@ export class Scanner {
           ? `${admin.slice(0, 8)}… is a LATTICE account: admin actions need ML-DSA.`
           : `${admin.slice(0, 8)}… is controlled by classical keys${upgradeable ? ": an attacker could upgrade this contract and drain it" : ""}.`,
       });
+    }
+    if (upgradeable) {
+      const guarded = admins.size > 0 && worst >= 75;
+      r.findings.unshift({
+        severity: guarded ? "info" : "high",
+        title: "Upgradeable code",
+        detail: guarded
+          ? "The contract has an upgrade function, and its admin needs an ML-DSA signature to use it."
+          : "The contract has an upgrade function: whoever controls it can replace the code and everything it holds.",
+      });
+    } else {
+      r.findings.unshift({ severity: "good", title: "No upgrade function", detail: "The code cannot be replaced." });
     }
     if (admins.size === 0 && upgradeable) {
       r.findings.push({ severity: "medium", title: "Admin not found", detail: "The contract is upgradeable but LATTICE could not find who controls it." });
@@ -379,7 +386,8 @@ export class Scanner {
   private async isLatticeVerifier(id: string): Promise<boolean> {
     if (this.verifierCache.has(id)) return this.verifierCache.get(id)!;
     const ctx = await this.view(id, "context");
-    const ok = ctx instanceof Uint8Array && Buffer.from(ctx).equals(Buffer.from(ML_DSA_CONTEXT));
+    const ok =
+      ctx instanceof Uint8Array && ctx.length === ML_DSA_CONTEXT.length && ctx.every((b, i) => b === ML_DSA_CONTEXT[i]);
     this.verifierCache.set(id, ok);
     return ok;
   }

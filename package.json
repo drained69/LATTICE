@@ -1,0 +1,16 @@
+{
+  "name": "lattice",
+  "private": true,
+  "description": "LATTICE: post-quantum (ML-DSA) security for Stellar smart accounts",
+  "license": "MIT",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "setup": "npm --prefix sdk ci && npm --prefix sdk run build && npm --prefix web ci",
+    "demo": "node sdk/dist/cli.js demo",
+    "lattice": "node sdk/dist/cli.js",
+    "web": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "test": "cargo test --workspace && npm --prefix sdk test",
+    "build:contracts": "./scripts/build.sh"
+  }
+}

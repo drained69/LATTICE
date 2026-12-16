@@ -19,11 +19,8 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { randomBytes } from "@noble/hashes/utils.js";
-import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { network as resolveNetwork, type NetworkConfig } from "./config.js";
-import type { OwnerKeys } from "./keys.js";
+import { fromHex, toHex, type OwnerKeys } from "./keys.js";
 import {
   addr,
   authDigest,
@@ -43,6 +40,8 @@ export interface Deployments {
   pqVerifier: string;
   edVerifier: string;
   guard: string;
+  /** An existing account read-only simulations can use as source. */
+  simulationSource?: string;
   /** Optional demo objects, filled in by `lattice demo`. */
   demo?: Record<string, string>;
 }
@@ -63,39 +62,6 @@ export const WASM_NAMES = [
   "demo_protocol_v2",
 ] as const;
 export type WasmName = (typeof WASM_NAMES)[number];
-
-const here = dirname(fileURLToPath(import.meta.url));
-
-/** Repository root, found by walking up to the folder that holds wasm/. */
-export function repoRoot(): string {
-  let d = here;
-  for (let i = 0; i < 6; i++) {
-    if (existsSync(join(d, "wasm", "lattice_verifier.wasm"))) return d;
-    d = dirname(d);
-  }
-  return resolve(here, "..", "..");
-}
-
-export function readWasm(name: WasmName): Buffer {
-  const p = join(repoRoot(), "wasm", `${name}.wasm`);
-  if (!existsSync(p)) throw new Error(`Missing ${p}. Run ./scripts/build.sh first.`);
-  return readFileSync(p);
-}
-
-export function deploymentsPath(net: string): string {
-  return join(repoRoot(), "deployments", `${net}.json`);
-}
-
-export function loadDeployments(net: string): Deployments | undefined {
-  const p = deploymentsPath(net);
-  return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as Deployments) : undefined;
-}
-
-export function saveDeployments(d: Deployments): void {
-  const p = deploymentsPath(d.network);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(d, null, 2) + "\n");
-}
 
 /** Number of auth contexts an entry produces: one per invocation in its tree. */
 export function countInvocations(inv: xdr.SorobanAuthorizedInvocation): number {
@@ -203,8 +169,8 @@ export class LatticeClient {
   }
 
   /** Uploads wasm unless the same code is already on the network. */
-  async uploadWasm(code: Buffer): Promise<string> {
-    const wasmHash = Buffer.from(hash(code));
+  async uploadWasm(code: Uint8Array): Promise<string> {
+    const wasmHash = hash(code);
     let exists = false;
     try {
       await this.rpc.getContractWasmByHash(wasmHash);
@@ -213,10 +179,10 @@ export class LatticeClient {
       exists = false;
     }
     if (!exists) {
-      const tx = (await this.builder()).addOperation(Operation.uploadContractWasm({ wasm: code })).build();
+      const tx = (await this.builder()).addOperation(Operation.uploadContractWasm({ wasm: code as Buffer })).build();
       await this.submit(tx);
     }
-    return wasmHash.toString("hex");
+    return toHex(wasmHash);
   }
 
   async deployContract(wasmHashHex: string, constructorArgs: xdr.ScVal[] = []): Promise<{ contractId: string; tx: TxResult }> {
@@ -224,8 +190,8 @@ export class LatticeClient {
       .addOperation(
         Operation.createCustomContract({
           address: Address.fromString(this.feePayer.publicKey()),
-          wasmHash: Buffer.from(wasmHashHex, "hex"),
-          salt: Buffer.from(randomBytes(32)),
+          wasmHash: fromHex(wasmHashHex) as Buffer,
+          salt: randomBytes(32) as Buffer,
           constructorArgs,
         }),
       )
@@ -235,7 +201,7 @@ export class LatticeClient {
   }
 
   /** Uploads every LATTICE wasm and deploys the shared contracts. */
-  async deployInfrastructure(): Promise<Deployments> {
+  async deployInfrastructure(readWasm: (name: WasmName) => Uint8Array): Promise<Deployments> {
     const wasmHashes: Record<string, string> = {};
     for (const name of WASM_NAMES) {
       this.log(`upload ${name}.wasm`);

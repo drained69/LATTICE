@@ -9,11 +9,10 @@ import { Command, Option } from "commander";
 import { Keypair, xdr } from "@stellar/stellar-sdk";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
+import { loadDeployments, readWasm, saveDeployments } from "./node.js";
 import {
   LatticeClient,
   SimulationError,
-  loadDeployments,
-  saveDeployments,
   type Deployments,
   type SignMode,
   type TxResult,
@@ -215,7 +214,8 @@ program
         return;
       }
       step(`Deploying LATTICE to ${cl.net.name}`);
-      const d = await cl.deployInfrastructure();
+      const d = await cl.deployInfrastructure(readWasm);
+      d.simulationSource = cl.feePayer.publicKey();
       saveDeployments(d);
       ok(`lattice-verifier ${d.pqVerifier}`);
       ok(`ed25519-verifier ${d.edVerifier}`);
@@ -399,7 +399,8 @@ program
       ok(`fee payer ${cl.feePayer.publicKey()}`);
       let d = loadDeployments(cl.net.name);
       if (!d) {
-        d = await cl.deployInfrastructure();
+        d = await cl.deployInfrastructure(readWasm);
+        d.simulationSource = cl.feePayer.publicKey();
         saveDeployments(d);
       }
       ok(`lattice-verifier ${d.pqVerifier}`);

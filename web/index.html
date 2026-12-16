@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LATTICE · Post-quantum security for Stellar</title>
+    <meta name="description" content="LATTICE adds ML-DSA (FIPS 204) post-quantum signatures to Stellar smart accounts using Protocol 30, and scans any address for quantum readiness." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1020'/%3E%3Cpath d='M8 8h16M8 16h16M8 24h16M8 8v16M16 8v16M24 8v16' stroke='%2378f0c8' stroke-width='2'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="grid-bg" aria-hidden="true"></div>
+
+    <header class="nav">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0f172a"/><path d="M8 8h16M8 16h16M8 24h16M8 8v16M16 8v16M24 8v16" stroke="#78f0c8" stroke-width="2"/><circle cx="16" cy="16" r="3" fill="#78f0c8"/></svg>
+        <span>LATTICE</span>
+      </a>
+      <nav>
+        <a href="#scan">Scan</a>
+        <a href="#try">Try it</a>
+        <a href="#how">How it works</a>
+        <a href="https://github.com/drained69/stellar" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <span class="net-pill" id="net-pill">testnet</span>
+    </header>
+
+    <main id="top">
+      <section class="hero" id="scan">
+        <p class="eyebrow">Protocol 30 “Bell” · ML-DSA · FIPS 204</p>
+        <h1>Make the keys that control Stellar <em>quantum-safe</em>.</h1>
+        <p class="lede">
+          Every Stellar account, wallet and protocol admin is secured by ed25519, and a large
+          quantum computer breaks ed25519. LATTICE plugs a post-quantum ML-DSA signer into any
+          OpenZeppelin smart account and requires it for everything that matters: upgrades,
+          admin changes and large transfers. Everyday payments stay one tap.
+        </p>
+
+        <form class="scan-box" id="scan-form" autocomplete="off">
+          <label for="scan-input" class="sr-only">Stellar address</label>
+          <input id="scan-input" spellcheck="false" placeholder="Paste any G… account or C… contract to check its quantum readiness" />
+          <button type="submit" id="scan-btn">Scan</button>
+        </form>
+        <div class="examples" id="examples"></div>
+        <div id="scan-result" aria-live="polite"></div>
+      </section>
+
+      <section class="section" id="try">
+        <div class="section-head">
+          <h2>Try it: attack your own account</h2>
+          <p>
+            Everything runs in this page on Stellar testnet. Your browser generates an ed25519 key
+            and an ML-DSA-44 key, deploys a LATTICE account, and makes it the admin of a small
+            upgradeable protocol. Then play the attacker.
+          </p>
+        </div>
+
+        <div class="console">
+          <ol class="steps">
+            <li class="step" id="step-keys">
+              <div class="step-n">1</div>
+              <div class="step-body">
+                <h3>Generate keys</h3>
+                <p class="muted">An everyday ed25519 key and a post-quantum ML-DSA-44 key, made in your browser.</p>
+                <div class="kv" id="keys-out"></div>
+                <button class="btn" id="btn-keys">Generate keys</button>
+              </div>
+            </li>
+            <li class="step" id="step-deploy">
+              <div class="step-n">2</div>
+              <div class="step-body">
+                <h3>Deploy the LATTICE account and a protocol</h3>
+                <p class="muted">Funds a testnet fee payer, deploys your account (everyday allowance: 100 XLM/day), funds it with 1,000 XLM, and deploys a protocol whose admin is your account.</p>
+                <div class="kv" id="deploy-out"></div>
+                <button class="btn" id="btn-deploy" disabled>Deploy (≈30 s)</button>
+              </div>
+            </li>
+            <li class="step" id="step-play">
+              <div class="step-n">3</div>
+              <div class="step-body">
+                <h3>Use it, then attack it</h3>
+                <div class="status" id="status"></div>
+                <div class="actions" id="actions"></div>
+              </div>
+            </li>
+          </ol>
+          <div class="log-wrap">
+            <div class="log-head"><span>Activity</span><button class="link" id="btn-reset">Start over</button></div>
+            <ul class="log" id="log"><li class="log-empty">Transactions appear here, with links to the block explorer.</li></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="how">
+        <div class="section-head">
+          <h2>How it works</h2>
+          <p>LATTICE adds two small contracts to the OpenZeppelin smart account framework. Nothing in the account's own authorization logic changes, so existing smart accounts can switch without redeploying.</p>
+        </div>
+        <div class="cards">
+          <article class="card">
+            <div class="card-tag">Contract</div>
+            <h3>lattice-verifier</h3>
+            <p>Checks ML-DSA signatures with the Protocol 30 host function. ML-DSA keys are 1,312–2,592 bytes but accounts store at most 256 per signer, so the account stores a 33-byte <b>commitment</b> (level ‖ sha256(key)) and the full key travels with each signature.</p>
+            <div class="stat"><b id="stat-cpu">1.7M</b><span>CPU instructions per ML-DSA-44 check (under 2% of a transaction's budget)</span></div>
+          </article>
+          <article class="card">
+            <div class="card-tag">Contract</div>
+            <h3>lattice-guard</h3>
+            <p>A policy that decides when the post-quantum key is required. The everyday key covers routine work. Anything that hands over control needs ML-DSA, on <b>any</b> contract the account administers.</p>
+            <div class="stat"><b>1 tap</b><span>to pull lockdown: freezes the account into ML-DSA-only mode</span></div>
+          </article>
+          <article class="card">
+            <div class="card-tag">Tooling</div>
+            <h3>SDK, CLI and scanner</h3>
+            <p>TypeScript SDK and the <code>lattice</code> CLI (also <code>stellar lattice</code>) for keys, accounts and signing. The scanner traces who controls any address, down to the key, and grades it.</p>
+            <div class="stat"><b>0</b><span>redeploys to upgrade an existing OpenZeppelin smart account</span></div>
+          </article>
+        </div>
+
+        <div class="table-wrap">
+          <table class="rules">
+            <thead><tr><th>Action</th><th>Everyday key alone</th><th>Needs ML-DSA</th></tr></thead>
+            <tbody>
+              <tr><td>Token transfer, approve or burn within the allowance</td><td class="yes">✓</td><td></td></tr>
+              <tr><td>Token movement over the allowance, or of a token without one</td><td></td><td class="pq">✓</td></tr>
+              <tr><td><code>upgrade</code>, <code>set_admin</code>, ownership and role changes, <code>mint</code>, <code>clawback</code> on any contract</td><td></td><td class="pq">✓</td></tr>
+              <tr><td>Managing the account: signers, rules, policies, <code>execute</code></td><td></td><td class="pq">✓</td></tr>
+              <tr><td>Deploying contracts</td><td></td><td class="pq">✓</td></tr>
+              <tr><td>Strict mode: calls to contracts not on the allowlist</td><td></td><td class="pq">✓</td></tr>
+              <tr><td>Pulling the lockdown switch</td><td class="yes">✓</td><td></td></tr>
+              <tr><td>Anything while in lockdown</td><td></td><td class="pq">✓</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="deployments">
+          <h3>Live on testnet</h3>
+          <div class="kv" id="deployments"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>LATTICE · Built for Stellar Hacks: Full Orbit · MIT licensed</span>
+      <span class="muted">Testnet only. Keys made on this page are stored in your browser: do not use them for real funds.</span>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
