@@ -25,8 +25,8 @@ use soroban_sdk::{
     Address, BytesN, Env, Map, String, Symbol, Val, Vec,
 };
 use stellar_accounts::smart_account::{
-    add_context_rule, do_check_auth, AuthDigestPreimage, AuthPayload, ContextRule,
-    ContextRuleType, ExecutionEntryPoint, Signer, SmartAccount, SmartAccountError,
+    add_context_rule, do_check_auth, AuthDigestPreimage, AuthPayload, ContextRule, ContextRuleType,
+    ExecutionEntryPoint, Signer, SmartAccount, SmartAccountError,
 };
 
 contractmeta!(key = "name", val = "LATTICE smart account");

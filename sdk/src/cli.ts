@@ -215,7 +215,6 @@ program
       }
       step(`Deploying LATTICE to ${cl.net.name}`);
       const d = await cl.deployInfrastructure(readWasm);
-      d.simulationSource = cl.feePayer.publicKey();
       saveDeployments(d);
       ok(`lattice-verifier ${d.pqVerifier}`);
       ok(`ed25519-verifier ${d.edVerifier}`);
@@ -380,7 +379,7 @@ program
   .action((address, o) =>
     run(async () => {
       const cl = client(program.opts());
-      const report = await new Scanner(cl).scan(address);
+      const report = await new Scanner(cl, loadDeployments(cl.net.name)).scan(address);
       if (o.json) console.log(JSON.stringify(report, null, 2));
       else printReport(report);
     }),
@@ -400,7 +399,6 @@ program
       let d = loadDeployments(cl.net.name);
       if (!d) {
         d = await cl.deployInfrastructure(readWasm);
-        d.simulationSource = cl.feePayer.publicKey();
         saveDeployments(d);
       }
       ok(`lattice-verifier ${d.pqVerifier}`);
@@ -454,7 +452,7 @@ program
       await attempt("move 500 XLM with ML-DSA", () => as(xlmSac, "transfer", [addr(id), addr(bob), i128(500n * XLM)], "both"), true);
 
       step("9. Quantum readiness scan");
-      const scanner = new Scanner(cl);
+      const scanner = new Scanner(cl, d);
       for (const target of [protocolId, id, cl.feePayer.publicKey()]) {
         const r = await scanner.scan(target);
         console.log(`  ${r.score >= 90 ? green(r.grade) : red(r.grade)} ${String(r.score).padStart(3)}/100  ${target.slice(0, 10)}…  ${r.verdict}`);

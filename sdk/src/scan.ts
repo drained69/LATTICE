@@ -14,7 +14,7 @@
  *   whose own readiness is scanned in turn.
  */
 import { Address, Asset, contract, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
-import type { LatticeClient } from "./client.js";
+import type { Deployments, LatticeClient } from "./client.js";
 import { ML_DSA_CONTEXT } from "./config.js";
 import { addr, u32 } from "./scval.js";
 
@@ -65,9 +65,28 @@ export function grade(score: number): ScanReport["grade"] {
   return score >= 90 ? "A" : score >= 75 ? "B" : score >= 50 ? "C" : score >= 25 ? "D" : "F";
 }
 
+/** Most context-rule IDs probed when looking for a smart account's rules. */
+const MAX_RULE_PROBES = 64;
+
 export class Scanner {
   private cache = new Map<string, ScanReport>();
-  constructor(private readonly client: LatticeClient) {}
+  private readonly verifierHash?: string;
+  private readonly guardHash?: string;
+
+  /**
+   * `deployments` gives the audited LATTICE wasm hashes. With them, a
+   * verifier or guard only counts as LATTICE when its on-chain code is
+   * byte-for-byte that wasm, so a look-alike contract cannot fake a good
+   * grade. Without them the scanner falls back to interface checks and says
+   * so in its findings.
+   */
+  constructor(
+    private readonly client: LatticeClient,
+    deployments?: Pick<Deployments, "wasmHashes">,
+  ) {
+    this.verifierHash = deployments?.wasmHashes.lattice_verifier;
+    this.guardHash = deployments?.wasmHashes.lattice_guard;
+  }
 
   async scan(address: string, depth = 0): Promise<ScanReport> {
     const cached = this.cache.get(address);
@@ -161,15 +180,8 @@ export class Scanner {
 
   // ---------------------------------------------------------------- C...
   private async scanContract(address: string, depth: number): Promise<ScanReport> {
-    let instance: xdr.ScContractInstance;
-    try {
-      const entry = await this.client.rpc.getContractData(address, xdr.ScVal.scvLedgerKeyContractInstance(), rpc.Durability.Persistent);
-      const data = entry.val;
-      if (data.type !== "contractData") throw new Error("unexpected entry");
-      const v = data.contractData.val;
-      if (v.type !== "scvContractInstance") throw new Error("unexpected value");
-      instance = v.instance;
-    } catch {
+    const instance = await this.instanceOf(address);
+    if (!instance) {
       const r = this.base(address, "not-found");
       r.findings.push({ severity: "info", title: "Contract not found", detail: "No contract instance at this address on this network." });
       return this.finish(r, 0, "Not found", "Check the address and network.");
@@ -233,15 +245,21 @@ export class Scanner {
     let guardedRules = 0;
     let classicalOnlyRules = 0;
     let locked = false;
-    for (let id = 0; id < Math.min(count, 12); id++) {
+    let unverified = false;
+    // Rule IDs are never reused, so after a rule is removed they have gaps:
+    // probe IDs until every rule has been found.
+    let found = 0;
+    for (let id = 0; found < count && id < MAX_RULE_PROBES; id++) {
       const raw = await this.client.tryViewRaw(address, "get_context_rule", [u32(id)]);
       if (!raw) continue;
+      found++;
       const rule = scValToNative(raw) as {
         id: number;
         name: string;
         signers: unknown[];
         policies: string[];
       };
+      const pqVerifiers = new Set<string>();
       const pqSigners: string[] = [];
       for (const s of rule.signers) {
         if (Array.isArray(s) && s[0] === "External") {
@@ -249,18 +267,23 @@ export class Scanner {
           const keyData = s[2] as Uint8Array;
           if (keyData?.length === 33 && [44, 65, 87].includes(keyData[0]) && (await this.isLatticeVerifier(verifier))) {
             pqSigners.push(`ML-DSA-${keyData[0]}`);
+            pqVerifiers.add(verifier);
           }
         }
       }
       let guarded = false;
       for (const policy of rule.policies ?? []) {
-        const cfg = await this.client.tryViewRaw(policy, "config", [addr(address), u32(rule.id)]);
-        if (cfg && cfg.type !== "scvVoid") {
+        if (!(await this.isLatticeGuard(policy))) continue;
+        const cfg = await this.view(policy, "config", [addr(address), u32(rule.id)]);
+        // The guard only helps if it treats this rule's ML-DSA signer as the
+        // post-quantum one.
+        const pqVerifier = (cfg as { pq_verifier?: string } | undefined)?.pq_verifier;
+        if (pqVerifier && pqVerifiers.has(pqVerifier)) {
           guarded = true;
-          const isLocked = await this.view(policy, "is_locked", [addr(address)]);
-          if (isLocked === true) locked = true;
+          if ((await this.view(policy, "is_locked", [addr(address)])) === true) locked = true;
         }
       }
+      if (pqSigners.length && (!this.verifierHash || (guarded && !this.guardHash))) unverified = true;
       if (pqSigners.length) pqRules++;
       if (pqSigners.length && guarded) guardedRules++;
       if (!pqSigners.length) classicalOnlyRules++;
@@ -269,6 +292,17 @@ export class Scanner {
         address,
         quantumSafe: pqSigners.length > 0,
         summary: `${rule.signers.length} signer(s)${pqSigners.length ? `, post-quantum: ${pqSigners.join(", ")}` : ", none post-quantum"}${guarded ? ", LATTICE guard" : ""}`,
+      });
+    }
+    if (found < count) {
+      r.findings.push({ severity: "medium", title: "Some rules not inspected", detail: `Found ${found} of ${count} context rules.` });
+      classicalOnlyRules += count - found;
+    }
+    if (unverified) {
+      r.findings.push({
+        severity: "medium",
+        title: "LATTICE code not verified",
+        detail: "The scanner had no reference wasm hashes, so it trusted the verifier and guard interfaces without checking their code.",
       });
     }
     if (guardedRules > 0) {
@@ -293,7 +327,9 @@ export class Scanner {
       score >= 90 ? "Quantum-safe LATTICE account" : score >= 75 ? "Post-quantum signer present" : "Quantum-vulnerable smart account",
       score >= 90
         ? "Keep the ML-DSA seed offline. Pull the lockdown switch if the everyday key is ever exposed."
-        : "Add an ML-DSA signer with `add_signer` and the LATTICE guard with `add_policy`; no redeploy needed.",
+        : pqRules > 0 && guardedRules === 0
+          ? "Add the LATTICE guard with `add_policy`, so upgrades, admin changes and large transfers require the ML-DSA key; no redeploy needed."
+          : "Add an ML-DSA signer with `add_signer` and the LATTICE guard with `add_policy`; no redeploy needed.",
     );
   }
 
@@ -382,14 +418,39 @@ export class Scanner {
     return raw ? scValToNative(raw) : undefined;
   }
 
-  private verifierCache = new Map<string, boolean>();
+  private instanceCache = new Map<string, xdr.ScContractInstance | undefined>();
+  private async instanceOf(id: string): Promise<xdr.ScContractInstance | undefined> {
+    if (this.instanceCache.has(id)) return this.instanceCache.get(id);
+    let instance: xdr.ScContractInstance | undefined;
+    try {
+      const entry = await this.client.rpc.getContractData(id, xdr.ScVal.scvLedgerKeyContractInstance(), rpc.Durability.Persistent);
+      const data = entry.val;
+      if (data.type === "contractData" && data.contractData.val.type === "scvContractInstance") {
+        instance = data.contractData.val.instance;
+      }
+    } catch {
+      instance = undefined;
+    }
+    this.instanceCache.set(id, instance);
+    return instance;
+  }
+
+  /** Hex hash of a contract's wasm, or undefined for non-wasm or missing contracts. */
+  private async codeHash(id: string): Promise<string | undefined> {
+    const exe = (await this.instanceOf(id))?.executable;
+    if (exe?.type !== "contractExecutableWasm") return undefined;
+    return Array.from(exe.wasmHash.value, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   private async isLatticeVerifier(id: string): Promise<boolean> {
-    if (this.verifierCache.has(id)) return this.verifierCache.get(id)!;
+    if (this.verifierHash) return (await this.codeHash(id)) === this.verifierHash;
     const ctx = await this.view(id, "context");
-    const ok =
-      ctx instanceof Uint8Array && ctx.length === ML_DSA_CONTEXT.length && ctx.every((b, i) => b === ML_DSA_CONTEXT[i]);
-    this.verifierCache.set(id, ok);
-    return ok;
+    return ctx instanceof Uint8Array && ctx.length === ML_DSA_CONTEXT.length && ctx.every((b, i) => b === ML_DSA_CONTEXT[i]);
+  }
+
+  private async isLatticeGuard(id: string): Promise<boolean> {
+    if (this.guardHash) return (await this.codeHash(id)) === this.guardHash;
+    return (await this.view(id, "default_sensitive")) !== undefined;
   }
 
   private async xlmBalanceOf(id: string): Promise<string | undefined> {

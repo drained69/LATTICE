@@ -12,8 +12,8 @@ use soroban_sdk::{
     testutils::{Address as _, Ledger, LedgerInfo},
     token::{StellarAssetClient, TokenClient},
     xdr::{
-        Hash as XdrHash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
-        InvokeContractArgs, Limits, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
+        Hash as XdrHash, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs,
+        Limits, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
         SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, VecM, WriteXdr,
     },
     Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val,
@@ -114,7 +114,10 @@ fn setup() -> World {
     let policies: soroban_sdk::Map<Address, Val> = map![&e, (guard.clone(), params.into_val(&e))];
     let account = e.register(
         account::WASM,
-        (soroban_sdk::vec![&e, classical.clone(), pq.clone()], policies),
+        (
+            soroban_sdk::vec![&e, classical.clone(), pq.clone()],
+            policies,
+        ),
     );
     let protocol = e.register(protocol::WASM, (account.clone(),));
 
@@ -178,7 +181,10 @@ impl World {
         });
         let payload: BytesN<32> = e
             .crypto()
-            .sha256(&Bytes::from_slice(e, &preimage.to_xdr(Limits::none()).unwrap()))
+            .sha256(&Bytes::from_slice(
+                e,
+                &preimage.to_xdr(Limits::none()).unwrap(),
+            ))
             .to_bytes();
         let rule_ids = soroban_sdk::vec![e, 0u32];
         let digest_preimage = account::AuthDigestPreimage {
@@ -206,7 +212,10 @@ impl World {
             sd.extend_from_slice(&sig);
             signers.set(self.pq.clone(), Bytes::from_slice(e, &sd));
         }
-        let auth = account::AuthPayload { signers, context_rule_ids: rule_ids };
+        let auth = account::AuthPayload {
+            signers,
+            context_rule_ids: rule_ids,
+        };
         e.set_auths(&[SorobanAuthorizationEntry {
             credentials: SorobanCredentials::Address(SorobanAddressCredentials {
                 address: (&self.account).into(),
@@ -222,11 +231,15 @@ impl World {
         let e = &self.e;
         let to = Address::generate(e);
         self.authorize(
-            invocation(&self.xlm, "transfer", vec![
-                scval(e, self.account.clone()),
-                scval(e, to.clone()),
-                scval(e, amount),
-            ]),
+            invocation(
+                &self.xlm,
+                "transfer",
+                vec![
+                    scval(e, self.account.clone()),
+                    scval(e, to.clone()),
+                    scval(e, amount),
+                ],
+            ),
             sign,
         );
         TokenClient::new(e, &self.xlm)
@@ -237,22 +250,35 @@ impl World {
 
     fn upgrade_protocol(&self, hash: &BytesN<32>, sign: Sign) -> Result<(), String> {
         let e = &self.e;
-        self.authorize(invocation(&self.protocol, "upgrade", vec![scval(e, hash.clone())]), sign);
+        self.authorize(
+            invocation(&self.protocol, "upgrade", vec![scval(e, hash.clone())]),
+            sign,
+        );
         protocol::Client::new(e, &self.protocol)
             .try_upgrade(hash)
             .map(|_| ())
             .map_err(|err| format!("{err:?}"))
     }
 
-    fn execute(&self, target: &Address, f: &str, args: soroban_sdk::Vec<Val>, sign: Sign) -> Result<(), String> {
+    fn execute(
+        &self,
+        target: &Address,
+        f: &str,
+        args: soroban_sdk::Vec<Val>,
+        sign: Sign,
+    ) -> Result<(), String> {
         let e = &self.e;
         let sym = Symbol::new(e, f);
         self.authorize(
-            invocation(&self.account, "execute", vec![
-                scval(e, target.clone()),
-                scval(e, sym.clone()),
-                scval(e, args.clone()),
-            ]),
+            invocation(
+                &self.account,
+                "execute",
+                vec![
+                    scval(e, target.clone()),
+                    scval(e, sym.clone()),
+                    scval(e, args.clone()),
+                ],
+            ),
             sign,
         );
         account::Client::new(e, &self.account)
@@ -310,7 +336,10 @@ fn stolen_classical_key_cannot_upgrade_protocol() {
 fn routine_admin_action_works_with_classical_key() {
     let w = setup();
     let e = &w.e;
-    w.authorize(invocation(&w.protocol, "set_fee", vec![scval(e, 50u32)]), Sign::Classical);
+    w.authorize(
+        invocation(&w.protocol, "set_fee", vec![scval(e, 50u32)]),
+        Sign::Classical,
+    );
     protocol::Client::new(e, &w.protocol).set_fee(&50);
     assert_eq!(protocol::Client::new(e, &w.protocol).fee_bps(), 50);
 }
@@ -327,16 +356,38 @@ fn attacker_ml_dsa_key_is_rejected() {
 fn classical_key_cannot_add_signers_or_remove_guard() {
     let w = setup();
     let e = &w.e;
-    let attacker = account::Signer::External(w.ed_verifier.clone(), Bytes::from_array(e, &[9u8; 32]));
+    let attacker =
+        account::Signer::External(w.ed_verifier.clone(), Bytes::from_array(e, &[9u8; 32]));
     w.authorize(
-        invocation(&w.account, "add_signer", vec![scval(e, 0u32), scval(e, attacker.clone())]),
+        invocation(
+            &w.account,
+            "add_signer",
+            vec![scval(e, 0u32), scval(e, attacker.clone())],
+        ),
         Sign::Classical,
     );
-    assert!(account::Client::new(e, &w.account).try_add_signer(&0, &attacker).is_err());
+    assert!(account::Client::new(e, &w.account)
+        .try_add_signer(&0, &attacker)
+        .is_err());
 
-    w.authorize(invocation(&w.account, "remove_policy", vec![scval(e, 0u32), scval(e, 0u32)]), Sign::Classical);
-    assert!(account::Client::new(e, &w.account).try_remove_policy(&0, &0).is_err());
-    assert_eq!(account::Client::new(e, &w.account).get_context_rule(&0).policies.len(), 1);
+    w.authorize(
+        invocation(
+            &w.account,
+            "remove_policy",
+            vec![scval(e, 0u32), scval(e, 0u32)],
+        ),
+        Sign::Classical,
+    );
+    assert!(account::Client::new(e, &w.account)
+        .try_remove_policy(&0, &0)
+        .is_err());
+    assert_eq!(
+        account::Client::new(e, &w.account)
+            .get_context_rule(&0)
+            .policies
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -346,7 +397,10 @@ fn lockdown_panic_button() {
     let args = soroban_sdk::vec![e, w.account.into_val(e)];
 
     // Any key can pull the switch.
-    assert_eq!(w.execute(&w.guard, "lockdown", args.clone(), Sign::Classical), Ok(()));
+    assert_eq!(
+        w.execute(&w.guard, "lockdown", args.clone(), Sign::Classical),
+        Ok(())
+    );
     assert!(guard::Client::new(e, &w.guard).is_locked(&w.account));
 
     // Now even a small payment needs ML-DSA.
@@ -354,8 +408,13 @@ fn lockdown_panic_button() {
     assert_eq!(w.transfer(XLM, Sign::Both), Ok(()));
 
     // Only ML-DSA can lift it.
-    assert!(w.execute(&w.guard, "lift_lockdown", args.clone(), Sign::Classical).is_err());
-    assert_eq!(w.execute(&w.guard, "lift_lockdown", args, Sign::Both), Ok(()));
+    assert!(w
+        .execute(&w.guard, "lift_lockdown", args.clone(), Sign::Classical)
+        .is_err());
+    assert_eq!(
+        w.execute(&w.guard, "lift_lockdown", args, Sign::Both),
+        Ok(())
+    );
     assert_eq!(w.transfer(XLM, Sign::Classical), Ok(()));
 }
 
@@ -363,8 +422,16 @@ fn lockdown_panic_button() {
 fn owner_changes_allowance_with_ml_dsa() {
     let w = setup();
     let e = &w.e;
-    let args = soroban_sdk::vec![e, w.account.into_val(e), 0u32.into_val(e), w.xlm.into_val(e), (1_000 * XLM).into_val(e)];
-    assert!(w.execute(&w.guard, "set_limit", args.clone(), Sign::Classical).is_err());
+    let args = soroban_sdk::vec![
+        e,
+        w.account.into_val(e),
+        0u32.into_val(e),
+        w.xlm.into_val(e),
+        (1_000 * XLM).into_val(e)
+    ];
+    assert!(w
+        .execute(&w.guard, "set_limit", args.clone(), Sign::Classical)
+        .is_err());
     assert_eq!(w.execute(&w.guard, "set_limit", args, Sign::Both), Ok(()));
     assert_eq!(w.transfer(900 * XLM, Sign::Classical), Ok(()));
 }
@@ -374,14 +441,24 @@ fn replayed_signature_is_rejected() {
     let w = setup();
     let e = &w.e;
     let to = Address::generate(e);
-    let root = invocation(&w.xlm, "transfer", vec![scval(e, w.account.clone()), scval(e, to.clone()), scval(e, XLM)]);
+    let root = invocation(
+        &w.xlm,
+        "transfer",
+        vec![
+            scval(e, w.account.clone()),
+            scval(e, to.clone()),
+            scval(e, XLM),
+        ],
+    );
     w.nonce.set(42);
     w.authorize(root.clone(), Sign::Classical);
     TokenClient::new(e, &w.xlm).transfer(&w.account, &to, &XLM);
     // Same nonce again.
     w.nonce.set(42);
     w.authorize(root, Sign::Classical);
-    assert!(TokenClient::new(e, &w.xlm).try_transfer(&w.account, &to, &XLM).is_err());
+    assert!(TokenClient::new(e, &w.xlm)
+        .try_transfer(&w.account, &to, &XLM)
+        .is_err());
 }
 
 #[test]
@@ -390,7 +467,9 @@ fn verifier_and_guard_addresses_are_wired() {
     let rule = account::Client::new(&w.e, &w.account).get_context_rule(&0);
     assert_eq!(rule.signers.len(), 2);
     assert_eq!(rule.policies, soroban_sdk::vec![&w.e, w.guard.clone()]);
-    let cfg = guard::Client::new(&w.e, &w.guard).config(&w.account, &0).unwrap();
+    let cfg = guard::Client::new(&w.e, &w.guard)
+        .config(&w.account, &0)
+        .unwrap();
     assert_eq!(cfg.pq_verifier, w.pq_verifier);
 }
 
@@ -406,7 +485,6 @@ fn cost_of_post_quantum_upgrade() {
     assert!(cpu < 100_000_000);
 }
 
-
 #[test]
 fn existing_account_upgrades_to_lattice_without_redeploying() {
     let w = setup();
@@ -416,16 +494,30 @@ fn existing_account_upgrades_to_lattice_without_redeploying() {
     // policy, like most smart wallets today.
     let plain = e.register(
         account::WASM,
-        (soroban_sdk::vec![e, w.classical.clone()], soroban_sdk::Map::<Address, Val>::new(e)),
+        (
+            soroban_sdk::vec![e, w.classical.clone()],
+            soroban_sdk::Map::<Address, Val>::new(e),
+        ),
     );
-    let mut w2 = World { account: plain.clone(), nonce: std::cell::Cell::new(500), ..w };
+    let mut w2 = World {
+        account: plain.clone(),
+        nonce: std::cell::Cell::new(500),
+        ..w
+    };
     let protocol2 = e.register(protocol::WASM, (plain.clone(),));
     w2.protocol = protocol2;
     let v2 = e.deployer().upload_contract_wasm(PROTOCOL_V2);
     let acct = account::Client::new(e, &plain);
 
     // 1. Add the ML-DSA signer (classical key alone can still do this today).
-    w2.authorize(invocation(&plain, "add_signer", vec![scval(e, 0u32), scval(e, w2.pq.clone())]), Sign::Classical);
+    w2.authorize(
+        invocation(
+            &plain,
+            "add_signer",
+            vec![scval(e, 0u32), scval(e, w2.pq.clone())],
+        ),
+        Sign::Classical,
+    );
     acct.add_signer(&0, &w2.pq);
 
     // 2. Attach the guard. Without a policy every rule signer must sign.
@@ -437,7 +529,14 @@ fn existing_account_upgrades_to_lattice_without_redeploying() {
         classical_allowlist: soroban_sdk::vec![e],
     };
     let pv: Val = params.into_val(e);
-    w2.authorize(invocation(&plain, "add_policy", vec![scval(e, 0u32), scval(e, w2.guard.clone()), scval(e, pv)]), Sign::Both);
+    w2.authorize(
+        invocation(
+            &plain,
+            "add_policy",
+            vec![scval(e, 0u32), scval(e, w2.guard.clone()), scval(e, pv)],
+        ),
+        Sign::Both,
+    );
     acct.add_policy(&0, &w2.guard, &pv);
 
     // 3. From now on a stolen classical key cannot upgrade the protocol.

@@ -15,7 +15,7 @@
 //!
 //! | Action | Classical only | Needs ML-DSA |
 //! |---|---|---|
-//! | Token transfer / approve / burn within the per-window allowance | ✅ | |
+//! | Token transfer / approve / burn within the allowance | ✅ | |
 //! | Token movement over the allowance, or of a token with no allowance | | ✅ |
 //! | `upgrade`, `set_admin`, ownership and role changes, `mint`, `clawback`… on **any** contract | | ✅ |
 //! | Managing the account itself (signers, rules, policies, `execute`) | | ✅ |
@@ -23,6 +23,15 @@
 //! | In strict mode: calls to contracts not on the allowlist | | ✅ |
 //! | Pulling the **lockdown** switch | ✅ | |
 //! | Anything at all while the account is in lockdown | | ✅ |
+//!
+//! ## Allowance
+//!
+//! Each token's allowance is a **token bucket**: it holds at most `limit` and
+//! refills continuously at `limit / window_secs` per second. A stolen
+//! classical key can therefore move at most `limit` at once and then only
+//! the trickle that refills, never two full allowances back to back around a
+//! window boundary. Movements signed with the ML-DSA key do not touch the
+//! bucket.
 //!
 //! Lockdown is the panic button: if the classical key may be compromised (or
 //! a "Q-day" is announced), either key can freeze the account into
@@ -63,26 +72,40 @@ const TTL_THRESHOLD: u32 = TTL_EXTEND_TO - 7 * DAY_IN_LEDGERS;
 
 /// Function names that change who controls a contract or its supply. A call
 /// to any of these, on any contract, needs the post-quantum signer.
-pub const DEFAULT_SENSITIVE: [&str; 19] = [
+pub const DEFAULT_SENSITIVE: [&str; 28] = [
+    // Code changes.
     "upgrade",
+    "upgrade_fleet",
+    "set_executable",
+    "migrate",
+    // Admin / owner hand-over (OpenZeppelin `stellar-access`, SAC, common
+    // two-step patterns).
     "set_admin",
     "set_owner",
+    "propose_admin",
+    "accept_admin",
+    "set_pending_admin",
     "transfer_ownership",
     "accept_ownership",
     "renounce_ownership",
     "transfer_admin_role",
     "accept_admin_transfer",
     "renounce_admin",
+    // Role-based access control.
     "grant_role",
     "revoke_role",
     "renounce_role",
+    "set_admin_role",
+    "set_role_admin",
+    "set_pauser",
+    "set_manager",
+    "set_operator",
+    "set_guardian",
+    // Supply and freezing.
     "mint",
     "clawback",
     "set_authorized",
-    "set_admin_role",
-    "set_role_admin",
-    "upgrade_fleet",
-    "set_executable",
+    "set_minter",
 ];
 
 #[contracterror]
@@ -128,19 +151,19 @@ pub struct GuardParams {
     pub classical_allowlist: Vec<Address>,
 }
 
-/// What the classical signer has moved in the current window.
+/// The classical allowance left for one token, as of `updated`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
-pub struct SpendWindow {
-    pub start: u64,
-    pub spent: Map<Address, i128>,
+pub struct Bucket {
+    pub available: i128,
+    pub updated: u64,
 }
 
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Config(Address, u32),
-    Spend(Address, u32),
+    Buckets(Address, u32),
     Lockdown(Address),
 }
 
@@ -151,7 +174,7 @@ pub struct ClassicalSpend {
     pub account: Address,
     pub token: Address,
     pub amount: i128,
-    pub spent_in_window: i128,
+    pub remaining: i128,
     pub limit: i128,
 }
 
@@ -216,30 +239,37 @@ fn load_config(e: &Env, account: &Address, rule_id: u32) -> GuardParams {
         .persistent()
         .get(&key)
         .unwrap_or_else(|| panic_with_error!(e, GuardError::NotInstalled));
-    e.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
     cfg
 }
 
 fn save_config(e: &Env, account: &Address, rule_id: u32, cfg: &GuardParams) {
     let key = DataKey::Config(account.clone(), rule_id);
     e.storage().persistent().set(&key, cfg);
-    e.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
 fn is_locked(e: &Env, account: &Address) -> bool {
-    e.storage().persistent().has(&DataKey::Lockdown(account.clone()))
+    e.storage()
+        .persistent()
+        .has(&DataKey::Lockdown(account.clone()))
 }
 
 fn is_sensitive_fn(e: &Env, fn_name: &Symbol, extra: &Vec<Symbol>) -> bool {
-    DEFAULT_SENSITIVE.iter().any(|name| Symbol::new(e, name) == *fn_name) || extra.contains(fn_name)
+    DEFAULT_SENSITIVE
+        .iter()
+        .any(|name| Symbol::new(e, name) == *fn_name)
+        || extra.contains(fn_name)
 }
 
 /// For token-moving calls made by `account`, returns the amount moved.
 /// `Some(Err)` means the call moves tokens but the amount is unreadable.
 fn token_amount(e: &Env, fn_name: &Symbol, args: &Vec<Val>) -> Option<Result<i128, ()>> {
-    let idx = if *fn_name == symbol_short!("transfer")
-        || *fn_name == symbol_short!("approve")
-    {
+    let idx = if *fn_name == symbol_short!("transfer") || *fn_name == symbol_short!("approve") {
         2 // transfer(from, to, amount) / approve(from, spender, amount, live_until)
     } else if *fn_name == symbol_short!("burn") {
         1 // burn(from, amount)
@@ -269,6 +299,31 @@ fn is_lockdown_execute(e: &Env, fn_name: &Symbol, args: &Vec<Val>) -> bool {
     target == Some(e.current_contract_address()) && target_fn == Some(symbol_short!("lockdown"))
 }
 
+/// The allowance available now: the stored level plus what has refilled
+/// since, capped at `limit`. A token never used starts full.
+fn available_now(cfg: &GuardParams, limit: i128, bucket: Option<Bucket>, now: u64) -> i128 {
+    let Some(b) = bucket else { return limit };
+    let elapsed = now.saturating_sub(b.updated);
+    let refill = if elapsed >= cfg.window_secs {
+        limit
+    } else {
+        // elapsed < window_secs <= 30 days, so the product only overflows for
+        // absurd limits, where a full refill is the right answer anyway.
+        limit
+            .checked_mul(elapsed as i128)
+            .map(|x| x / cfg.window_secs as i128)
+            .unwrap_or(limit)
+    };
+    b.available.saturating_add(refill).min(limit).max(0)
+}
+
+fn load_buckets(e: &Env, account: &Address, rule_id: u32) -> Map<Address, Bucket> {
+    e.storage()
+        .persistent()
+        .get(&DataKey::Buckets(account.clone(), rule_id))
+        .unwrap_or_else(|| Map::new(e))
+}
+
 fn charge_allowance(
     e: &Env,
     account: &Address,
@@ -278,29 +333,30 @@ fn charge_allowance(
     amount: i128,
 ) {
     let limit = cfg.limits.get(token.clone()).unwrap_or(0);
-    let key = DataKey::Spend(account.clone(), rule_id);
     let now = e.ledger().timestamp();
-    let mut window: SpendWindow = e
-        .storage()
-        .persistent()
-        .get(&key)
-        .filter(|w: &SpendWindow| now < w.start.saturating_add(cfg.window_secs))
-        .unwrap_or(SpendWindow { start: now, spent: Map::new(e) });
-    let spent = window.spent.get(token.clone()).unwrap_or(0);
-    let total = spent
-        .checked_add(amount)
-        .unwrap_or_else(|| panic_with_error!(e, GuardError::PqSignatureRequired));
-    if total > limit {
+    let mut buckets = load_buckets(e, account, rule_id);
+    let available = available_now(cfg, limit, buckets.get(token.clone()), now);
+    if amount > available {
         panic_with_error!(e, GuardError::PqSignatureRequired);
     }
-    window.spent.set(token.clone(), total);
-    e.storage().persistent().set(&key, &window);
-    e.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    let remaining = available - amount;
+    buckets.set(
+        token.clone(),
+        Bucket {
+            available: remaining,
+            updated: now,
+        },
+    );
+    let key = DataKey::Buckets(account.clone(), rule_id);
+    e.storage().persistent().set(&key, &buckets);
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
     ClassicalSpend {
         account: account.clone(),
         token: token.clone(),
         amount,
-        spent_in_window: total,
+        remaining,
         limit,
     }
     .publish(e);
@@ -350,15 +406,29 @@ impl LatticeGuard {
         }
 
         let (contract, fn_name, args) = match &context {
-            Context::Contract(ContractContext { contract, fn_name, args }) => {
-                (Some(contract.clone()), Some(fn_name.clone()), Some(args.clone()))
-            }
+            Context::Contract(ContractContext {
+                contract,
+                fn_name,
+                args,
+            }) => (
+                Some(contract.clone()),
+                Some(fn_name.clone()),
+                Some(args.clone()),
+            ),
             _ => (None, None, None),
         };
 
         // Post-quantum signature present: everything is allowed.
-        if authenticated_signers.iter().any(|s| is_pq_signer(&s, &cfg.pq_verifier)) {
-            PqApproved { account: smart_account.clone(), contract, fn_name }.publish(&e);
+        if authenticated_signers
+            .iter()
+            .any(|s| is_pq_signer(&s, &cfg.pq_verifier))
+        {
+            PqApproved {
+                account: smart_account.clone(),
+                contract,
+                fn_name,
+            }
+            .publish(&e);
             return;
         }
 
@@ -385,7 +455,9 @@ impl LatticeGuard {
             None => {
                 // Not a token movement. In strict mode the contract must be
                 // allowlisted; otherwise classical is enough.
-                if !cfg.classical_allowlist.is_empty() && !cfg.classical_allowlist.contains(&contract) {
+                if !cfg.classical_allowlist.is_empty()
+                    && !cfg.classical_allowlist.contains(&contract)
+                {
                     panic_with_error!(&e, GuardError::PqSignatureRequired);
                 }
             }
@@ -403,7 +475,7 @@ impl LatticeGuard {
         smart_account.require_auth();
         let p = e.storage().persistent();
         p.remove(&DataKey::Config(smart_account.clone(), context_rule.id));
-        p.remove(&DataKey::Spend(smart_account, context_rule.id));
+        p.remove(&DataKey::Buckets(smart_account, context_rule.id));
     }
 
     // ------------------------------------------------------------------
@@ -416,20 +488,36 @@ impl LatticeGuard {
         smart_account.require_auth();
         let key = DataKey::Lockdown(smart_account.clone());
         e.storage().persistent().set(&key, &true);
-        e.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
-        LockdownEngaged { account: smart_account }.publish(&e);
+        e.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        LockdownEngaged {
+            account: smart_account,
+        }
+        .publish(&e);
     }
 
     /// Lifts lockdown. Needs the post-quantum signer.
     pub fn lift_lockdown(e: Env, smart_account: Address) {
         smart_account.require_auth();
-        e.storage().persistent().remove(&DataKey::Lockdown(smart_account.clone()));
-        LockdownLifted { account: smart_account }.publish(&e);
+        e.storage()
+            .persistent()
+            .remove(&DataKey::Lockdown(smart_account.clone()));
+        LockdownLifted {
+            account: smart_account,
+        }
+        .publish(&e);
     }
 
     /// Sets the classical allowance for one token. Needs the post-quantum
     /// signer. A limit of 0 means every movement of the token needs ML-DSA.
-    pub fn set_limit(e: Env, smart_account: Address, context_rule_id: u32, token: Address, limit: i128) {
+    pub fn set_limit(
+        e: Env,
+        smart_account: Address,
+        context_rule_id: u32,
+        token: Address,
+        limit: i128,
+    ) {
         smart_account.require_auth();
         if limit < 0 {
             panic_with_error!(&e, GuardError::InvalidLimit);
@@ -438,12 +526,23 @@ impl LatticeGuard {
         cfg.limits.set(token.clone(), limit);
         validate_config(&e, &cfg);
         save_config(&e, &smart_account, context_rule_id, &cfg);
-        LimitSet { account: smart_account, context_rule_id, token, limit }.publish(&e);
+        LimitSet {
+            account: smart_account,
+            context_rule_id,
+            token,
+            limit,
+        }
+        .publish(&e);
     }
 
     /// Replaces the extra sensitive function names. Needs the post-quantum
     /// signer.
-    pub fn set_sensitive(e: Env, smart_account: Address, context_rule_id: u32, sensitive_fns: Vec<Symbol>) {
+    pub fn set_sensitive(
+        e: Env,
+        smart_account: Address,
+        context_rule_id: u32,
+        sensitive_fns: Vec<Symbol>,
+    ) {
         smart_account.require_auth();
         let mut cfg = load_config(&e, &smart_account, context_rule_id);
         cfg.sensitive_fns = sensitive_fns;
@@ -453,7 +552,12 @@ impl LatticeGuard {
 
     /// Replaces the strict-mode allowlist (empty turns strict mode off).
     /// Needs the post-quantum signer.
-    pub fn set_allowlist(e: Env, smart_account: Address, context_rule_id: u32, contracts: Vec<Address>) {
+    pub fn set_allowlist(
+        e: Env,
+        smart_account: Address,
+        context_rule_id: u32,
+        contracts: Vec<Address>,
+    ) {
         smart_account.require_auth();
         let mut cfg = load_config(&e, &smart_account, context_rule_id);
         cfg.classical_allowlist = contracts;
@@ -475,29 +579,23 @@ impl LatticeGuard {
     // ------------------------------------------------------------------
 
     pub fn config(e: Env, smart_account: Address, context_rule_id: u32) -> Option<GuardParams> {
-        e.storage().persistent().get(&DataKey::Config(smart_account, context_rule_id))
+        e.storage()
+            .persistent()
+            .get(&DataKey::Config(smart_account, context_rule_id))
     }
 
     pub fn is_locked(e: Env, smart_account: Address) -> bool {
         is_locked(&e, &smart_account)
     }
 
-    /// Amount of `token` the classical signer can still move in the current
-    /// window.
+    /// Amount of `token` the classical signer can move right now.
     pub fn remaining(e: Env, smart_account: Address, context_rule_id: u32, token: Address) -> i128 {
         let Some(cfg) = Self::config(e.clone(), smart_account.clone(), context_rule_id) else {
             return 0;
         };
         let limit = cfg.limits.get(token.clone()).unwrap_or(0);
-        let now = e.ledger().timestamp();
-        let spent = e
-            .storage()
-            .persistent()
-            .get::<_, SpendWindow>(&DataKey::Spend(smart_account, context_rule_id))
-            .filter(|w| now < w.start.saturating_add(cfg.window_secs))
-            .and_then(|w| w.spent.get(token))
-            .unwrap_or(0);
-        (limit - spent).max(0)
+        let bucket = load_buckets(&e, &smart_account, context_rule_id).get(token);
+        available_now(&cfg, limit, bucket, e.ledger().timestamp())
     }
 
     /// The built-in list of function names that always need ML-DSA.

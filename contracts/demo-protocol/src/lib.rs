@@ -77,7 +77,10 @@ impl DemoProtocol {
         admin(&e).require_auth();
         e.deployer()
             .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash.clone()));
-        Upgraded { wasm_hash: new_wasm_hash }.publish(&e);
+        Upgraded {
+            wasm_hash: new_wasm_hash,
+        }
+        .publish(&e);
     }
 
     /// Critical admin action: hands over control.

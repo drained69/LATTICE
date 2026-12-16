@@ -29,8 +29,8 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
-// A read-only client for scanning: simulations need an existing source account.
-const reader = new LatticeClient({ feePayer: Keypair.fromPublicKey(D.simulationSource!) });
+// A read-only client for scanning. Views are simulations, which need no funded account.
+const reader = new LatticeClient({ feePayer: Keypair.random() });
 const explorer = (path: string) => `${reader.net.explorer}/${path}`;
 
 // ------------------------------------------------------------------ scanner
@@ -102,7 +102,7 @@ async function scan(address: string) {
   $<HTMLButtonElement>("scan-btn").disabled = true;
   out.innerHTML = `<div class="loading"><div class="spinner"></div>Tracing who controls ${short(address)}…</div>`;
   try {
-    const report = await new Scanner(reader).scan(address);
+    const report = await new Scanner(reader, D).scan(address);
     out.innerHTML = renderReport(report);
     out.querySelectorAll<HTMLAnchorElement>("[data-scan]").forEach((a) =>
       a.addEventListener("click", (e) => {

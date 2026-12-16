@@ -4,6 +4,7 @@
  * ML-DSA keys.
  */
 import {
+  Account,
   Address,
   Asset,
   BASE_FEE,
@@ -40,8 +41,6 @@ export interface Deployments {
   pqVerifier: string;
   edVerifier: string;
   guard: string;
-  /** An existing account read-only simulations can use as source. */
-  simulationSource?: string;
   /** Optional demo objects, filled in by `lattice demo`. */
   demo?: Record<string, string>;
 }
@@ -139,6 +138,21 @@ export class LatticeClient {
     }).setTimeout(180);
   }
 
+  /**
+   * A transaction for read-only simulation. Simulation does not check the
+   * source account, so views work without a funded account (and survive a
+   * testnet reset).
+   */
+  private viewTx(contract: string, method: string, args: xdr.ScVal[]): Transaction {
+    return new TransactionBuilder(new Account(this.feePayer.publicKey(), "0"), {
+      fee: BASE_FEE,
+      networkPassphrase: this.net.passphrase,
+    })
+      .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
+      .setTimeout(0)
+      .build();
+  }
+
   /** Simulates, assembles, signs with the fee payer, submits and waits. */
   async submit(tx: Transaction, opts: { simulated?: rpc.Api.SimulateTransactionSuccessResponse } = {}): Promise<TxResult> {
     let sim = opts.simulated;
@@ -149,7 +163,12 @@ export class LatticeClient {
     }
     const prepared = rpc.assembleTransaction(tx, sim).build();
     prepared.sign(this.feePayer);
-    const sent = await this.rpc.sendTransaction(prepared);
+    let sent = await this.rpc.sendTransaction(prepared);
+    // The RPC answers TRY_AGAIN_LATER when its queue is full; back off and retry.
+    for (let i = 0; sent.status === "TRY_AGAIN_LATER" && i < 5; i++) {
+      await sleep(2000 * (i + 1));
+      sent = await this.rpc.sendTransaction(prepared);
+    }
     if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
       throw new Error(`sendTransaction ${sent.status}: ${sent.errorResult?.toXDR("base64") ?? ""}`);
     }
@@ -315,10 +334,7 @@ export class LatticeClient {
 
   /** Read-only call through simulation. */
   async view(contract: string, method: string, args: xdr.ScVal[] = []): Promise<unknown> {
-    const tx = (await this.builder())
-      .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
-      .build();
-    const sim = await this.rpc.simulateTransaction(tx);
+    const sim = await this.rpc.simulateTransaction(this.viewTx(contract, method, args));
     if (!rpc.Api.isSimulationSuccess(sim)) throw simulationError(sim);
     return sim.result ? scValToNative(sim.result.retval) : undefined;
   }
@@ -326,10 +342,7 @@ export class LatticeClient {
   /** Same as `view` but returns the raw ScVal (or undefined on failure). */
   async tryViewRaw(contract: string, method: string, args: xdr.ScVal[] = []): Promise<xdr.ScVal | undefined> {
     try {
-      const tx = (await this.builder())
-        .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
-        .build();
-      const sim = await this.rpc.simulateTransaction(tx);
+      const sim = await this.rpc.simulateTransaction(this.viewTx(contract, method, args));
       if (!rpc.Api.isSimulationSuccess(sim)) return undefined;
       return sim.result?.retval;
     } catch {

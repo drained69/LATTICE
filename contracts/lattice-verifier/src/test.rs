@@ -10,7 +10,10 @@ fn keypair<P: MlDsaParams>(seed: u8, msg: &[u8], ctx: &[u8]) -> (StdVec<u8>, Std
     let sk = SigningKey::<P>::from_seed(&[seed; 32].into());
     let expanded = sk.expanded_key();
     let sig = expanded.sign_deterministic(msg, ctx).unwrap();
-    (expanded.verifying_key().encode().to_vec(), sig.encode().to_vec())
+    (
+        expanded.verifying_key().encode().to_vec(),
+        sig.encode().to_vec(),
+    )
 }
 
 fn sign(level: u8, seed: u8, msg: &[u8], ctx: &[u8]) -> (StdVec<u8>, StdVec<u8>) {
@@ -173,4 +176,5 @@ fn cross_implementation_vector() {
     assert_eq!(hex, CROSS_VECTOR_KEY_DATA);
 }
 
-const CROSS_VECTOR_KEY_DATA: &str = "2c86c769d3b468de487eb9a09f242f7fa0b997a07ef4ded49627e7bf9539f28b62";
+const CROSS_VECTOR_KEY_DATA: &str =
+    "2c86c769d3b468de487eb9a09f242f7fa0b997a07ef4ded49627e7bf9539f28b62";

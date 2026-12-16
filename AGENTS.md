@@ -30,7 +30,7 @@ The compiled wasm is committed in `wasm/` and the testnet contract IDs are in `d
 
 ```bash
 npm run setup            # npm ci + build in sdk/, npm ci in web/
-npm test                 # cargo test --workspace (45 tests) + SDK tests (11)
+npm test                 # cargo test --workspace (48 tests) + SDK tests (11)
 ./scripts/build.sh       # rebuild wasm/ (optional)
 npm run web:build        # type-check + production build of the web app
 ```
