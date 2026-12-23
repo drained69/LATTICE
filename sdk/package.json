@@ -15,8 +15,7 @@
     "stellar-lattice": "dist/cli.js"
   },
   "files": [
-    "dist",
-    "../wasm"
+    "dist"
   ],
   "engines": {
     "node": ">=22.12"

@@ -30,8 +30,8 @@
         <p class="eyebrow">Protocol 30 “Bell” · ML-DSA · FIPS 204</p>
         <h1>Make the keys that control Stellar <em>quantum-safe</em>.</h1>
         <p class="lede">
-          Every Stellar account, wallet and protocol admin is secured by ed25519, and a large
-          quantum computer breaks ed25519. LATTICE plugs a post-quantum ML-DSA signer into any
+          Almost every Stellar account, wallet and protocol admin relies on classical keys, which a
+          large quantum computer could break. LATTICE plugs a post-quantum ML-DSA signer into any
           OpenZeppelin smart account and requires it for everything that matters: upgrades,
           admin changes and large transfers. Everyday payments stay one tap.
         </p>
@@ -101,7 +101,7 @@
             <div class="card-tag">Contract</div>
             <h3>lattice-verifier</h3>
             <p>Checks ML-DSA signatures with the Protocol 30 host function. ML-DSA keys are 1,312–2,592 bytes but accounts store at most 256 per signer, so the account stores a 33-byte <b>commitment</b> (level ‖ sha256(key)) and the full key travels with each signature.</p>
-            <div class="stat"><b id="stat-cpu">1.7M</b><span>CPU instructions per ML-DSA-44 check (under 2% of a transaction's budget)</span></div>
+            <div class="stat"><b id="stat-cpu">1.7M</b><span>CPU instructions per ML-DSA-44 check (under 0.5% of a transaction's limit)</span></div>
           </article>
           <article class="card">
             <div class="card-tag">Contract</div>

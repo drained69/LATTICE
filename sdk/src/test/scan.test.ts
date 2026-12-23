@@ -62,7 +62,7 @@ function scanner(f: Fake): Scanner {
 }
 
 /** An account with an ed25519 and an ML-DSA signer on one rule. */
-function account(policies: string[], hashes: Record<string, string> = {}): Fake {
+function account(policies: string[], hashes: Record<string, string> = {}, pqKeys = 1): Fake {
   const keyData = new Uint8Array(33);
   keyData[0] = 44;
   return {
@@ -76,7 +76,7 @@ function account(policies: string[], hashes: Record<string, string> = {}): Fake 
         policies: vec(policies.map(addr)),
         signers: vec([
           vec([sym("External"), addr(ADMIN), bytes(new Uint8Array(32))]),
-          vec([sym("External"), addr(VERIFIER), bytes(keyData)]),
+          ...Array.from({ length: pqKeys }, () => vec([sym("External"), addr(VERIFIER), bytes(keyData)])),
         ]),
       }),
       [`${POLICY}.config`]: guardParamsScVal({ pqVerifier: VERIFIER, limits: { [ADMIN]: 5n }, windowSecs: 3600, allowedCalls: { [ADMIN]: ["vote"] } }),
@@ -180,4 +180,12 @@ test("an account nobody can sign for is locked, not vulnerable", async () => {
   };
   assert.ok((await withWeight(0)) >= PASS);
   assert.ok((await withWeight(1)) < PASS);
+});
+
+test("a missing backup key is pointed out, without failing the account", async () => {
+  const one = await scanner(account([POLICY], { [POLICY]: HASH.guard })).scan(TARGET);
+  const two = await scanner(account([POLICY], { [POLICY]: HASH.guard }, 2)).scan(TARGET);
+  assert.ok(one.findings.some((f) => f.title === "No backup ML-DSA key"));
+  assert.ok(two.findings.some((f) => f.title === "2 ML-DSA keys"));
+  assert.equal(one.score, two.score);
 });

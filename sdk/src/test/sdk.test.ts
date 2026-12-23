@@ -162,3 +162,22 @@ test("a dishonest RPC server cannot choose what the owner signs", async () => {
   assert.equal(await signs(call("set_fee", [call("transfer")]), (c) => ((seen = c), true)), true);
   assert.deepEqual(seen, [`${C2}.transfer(5)`]);
 });
+
+test("an RPC server that lags behind is asked again", async () => {
+  const cl = new LatticeClient({ feePayer: Keypair.random() });
+  Object.assign(cl, { seen: { ledger: 10, sequence: 7n } });
+  let sims = 0;
+  let reads = 0;
+  Object.assign(cl.rpc, {
+    // The first answer comes from a server that has not seen ledger 10 yet.
+    simulateTransaction: async () =>
+      sims++
+        ? { _parsed: true, latestLedger: 10, transactionData: new SorobanDataBuilder(), minResourceFee: "1", events: [], result: { auth: [], retval: u32(2) } }
+        : { _parsed: true, latestLedger: 9, events: [], error: "HostError: Error(Storage, MissingValue)" },
+    getAccount: async () => new Account(cl.feePayer.publicKey(), reads++ ? "7" : "6"),
+  });
+  assert.equal(await cl.view(C1, "version"), 2);
+  assert.equal(sims, 2);
+  await assert.rejects(cl.deployContract("00".repeat(32)));
+  assert.equal(reads, 2);
+});

@@ -441,7 +441,7 @@ fn unapproved_calls_need_pq_whatever_their_name() {
             vec![
                 &t.e,
                 t.account.into_val(&t.e),
-                1_000_000_0000000i128.into_val(&t.e),
+                10_000_000_000_000i128.into_val(&t.e),
                 thief.into_val(&t.e),
             ],
         );

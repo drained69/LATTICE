@@ -341,6 +341,11 @@ export class Scanner {
             detail: `Rule ${rule.id}: move ${tokens} token(s) within an allowance and call ${calls} approved function(s). Everything else needs ML-DSA.`,
           });
           if ((await this.view(policy, "is_locked", [addr(address)])) === true) locked = true;
+          r.findings.push(
+            pqSigners.length > 1
+              ? { severity: "good", title: `${pqSigners.length} ML-DSA keys`, detail: `Rule ${rule.id}: losing one key does not lock the owner out. Any one of them can act alone, so each needs the same protection.` }
+              : { severity: "info", title: "No backup ML-DSA key", detail: `Rule ${rule.id}: if its only ML-DSA key is lost, the account is limited to what the everyday key can do, for good. Register a backup key (lattice backup).` },
+          );
         }
       }
       if (pqSigners.length && (!this.verifierHash || (guarded && !this.guardHash))) unverified = true;

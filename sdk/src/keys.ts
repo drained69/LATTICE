@@ -98,6 +98,32 @@ export interface OwnerKeys {
   pq: MlDsaKey;
 }
 
+/**
+ * What signs for an account. The everyday key is missing when only a backup
+ * ML-DSA key is at hand.
+ */
+export type SigningKeys = Pick<OwnerKeys, "pq"> & Partial<Pick<OwnerKeys, "classical">>;
+
+/** A backup ML-DSA key for one account, kept apart from the owner's key file. */
+export interface BackupFile {
+  kind: "lattice-backup";
+  version: 1;
+  network: string;
+  account: string;
+  level: MlDsaLevel;
+  mlDsaSeed: string; // hex
+  createdAt: string;
+}
+
+export function toBackupFile(key: MlDsaKey, network: string, account: string): BackupFile {
+  return { kind: "lattice-backup", version: 1, network, account, level: key.level, mlDsaSeed: toHex(key.seed), createdAt: new Date().toISOString() };
+}
+
+export function fromBackupFile(f: BackupFile): MlDsaKey {
+  if (f?.kind !== "lattice-backup" || f.version !== 1) throw new Error("This is not a LATTICE backup key file");
+  return new MlDsaKey(f.level, fromHex(f.mlDsaSeed));
+}
+
 export function newOwnerKeys(level: MlDsaLevel = 44): OwnerKeys {
   return { classical: ClassicalKey.generate(), pq: MlDsaKey.generate(level) };
 }

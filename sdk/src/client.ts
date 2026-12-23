@@ -20,13 +20,16 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { randomBytes } from "@noble/hashes/utils.js";
+import { addressCreds, countInvocations, unrequestedCalls, withCreds } from "./auth.js";
 import { OUTDATED_GUARD_HASHES, network as resolveNetwork, type NetworkConfig } from "./config.js";
-import { fromHex, toHex, type OwnerKeys } from "./keys.js";
+import { simulationError } from "./errors.js";
+import { fromHex, toHex, type MlDsaKey, type OwnerKeys, type SigningKeys } from "./keys.js";
 import {
   addr,
   authDigest,
   authPayloadScVal,
   guardParamsScVal,
+  i128,
   signerScVal,
   sym,
   u32,
@@ -52,6 +55,16 @@ export function hasOutdatedGuard(d: Pick<Deployments, "wasmHashes">): boolean {
   return OUTDATED_GUARD_HASHES.has(d.wasmHashes.lattice_guard);
 }
 
+/** A key registered on an account's rule 0. */
+export interface AccountSigner {
+  /** The account's ID for this signer, which `removeSigner` takes. */
+  id: number;
+  type: "ml-dsa" | "everyday";
+  spec: SignerSpec;
+}
+
+const sameSigner = (a: SignerSpec, b: SignerSpec) => signerScVal(a).toXDR("base64") === signerScVal(b).toXDR("base64");
+
 export interface TxResult {
   hash: string;
   returnValue?: unknown;
@@ -69,74 +82,15 @@ export const WASM_NAMES = [
 ] as const;
 export type WasmName = (typeof WASM_NAMES)[number];
 
-/** Number of auth contexts an entry produces: one per invocation in its tree. */
-export function countInvocations(inv: xdr.SorobanAuthorizedInvocation): number {
-  return 1 + inv.subInvocations.reduce((n: number, s: xdr.SorobanAuthorizedInvocation) => n + countInvocations(s), 0);
-}
-
-/** Readable form of one authorized call, for confirmation prompts. */
-function describeCall(fn: xdr.SorobanAuthorizedFunction): string {
-  if (fn.type !== "sorobanAuthorizedFunctionTypeContractFn") return "deploy a contract";
-  const c = fn.contractFn;
-  const args = c.args.map((a) => {
-    try {
-      return JSON.stringify(scValToNative(a), (_k, v) => (typeof v === "bigint" ? v.toString() : v));
-    } catch {
-      return a.toXDR("base64");
-    }
-  });
-  return `${Address.fromScAddress(c.contractAddress)}.${c.functionName}(${args.join(", ")})`;
-}
-
-/**
- * Every call an auth entry would authorize apart from the requested one. The
- * entry comes from the RPC server, which must not be able to choose what the
- * owner's keys sign.
- */
-export function unrequestedCalls(
-  root: xdr.SorobanAuthorizedInvocation,
-  requested: { contract: string; method: string; args: xdr.ScVal[] },
-): string[] {
-  const out: string[] = [];
-  const fn = root.function;
-  const want = new xdr.InvokeContractArgs({
-    contractAddress: Address.fromString(requested.contract).toScAddress(),
-    functionName: requested.method,
-    args: requested.args,
-  });
-  const isRequested =
-    fn.type === "sorobanAuthorizedFunctionTypeContractFn" && fn.contractFn.toXDR("base64") === want.toXDR("base64");
-  if (!isRequested) out.push(describeCall(fn));
-  const walk = (inv: xdr.SorobanAuthorizedInvocation) => {
-    for (const sub of inv.subInvocations) {
-      out.push(describeCall(sub.function));
-      walk(sub);
-    }
-  };
-  walk(root);
-  return out;
-}
-
 /** Function names the guard treats as token movements, governed by allowances. */
 const TOKEN_FNS = ["transfer", "transfer_from", "approve", "burn", "burn_from"];
 
-/** The address credentials of an entry, for both credential versions. */
-function addressCreds(entry: xdr.SorobanAuthorizationEntry): xdr.SorobanAddressCredentials | undefined {
-  const c = entry.credentials;
-  if (c.type === "sorobanCredentialsAddress") return c.address;
-  if (c.type === "sorobanCredentialsAddressV2") return c.addressV2;
-  return undefined;
-}
-
-function withCreds(entry: xdr.SorobanAuthorizationEntry, creds: xdr.SorobanAddressCredentials): xdr.SorobanAuthorizationEntry {
-  const credentials =
-    entry.credentials.type === "sorobanCredentialsAddressV2"
-      ? xdr.SorobanCredentials.sorobanCredentialsAddressV2(creds)
-      : xdr.SorobanCredentials.sorobanCredentialsAddress(creds);
-  return new xdr.SorobanAuthorizationEntry({ credentials, rootInvocation: entry.rootInvocation });
-}
+const MAX_STALE_RETRIES = 20;
+const STALE_RETRY_MS = 1000;
 
 export class LatticeClient {
+  /** The ledger and fee payer sequence number of this client's latest transaction. */
+  private seen = { ledger: 0, sequence: 0n };
   readonly net: NetworkConfig;
   readonly rpc: rpc.Server;
   readonly feePayer: Keypair;
@@ -183,8 +137,32 @@ export class LatticeClient {
     throw new Error(`Account ${account} not visible after funding`);
   }
 
+  /**
+   * Public RPC endpoints are several servers, and one may lag behind the
+   * others. Asks again until the answer includes this client's own latest
+   * transaction, so that a contract it just deployed is not "missing".
+   */
+  private async fresh<T>(ask: () => Promise<T>, isFresh: (answer: T) => boolean): Promise<T> {
+    let answer = await ask();
+    for (let i = 0; i < MAX_STALE_RETRIES && !isFresh(answer); i++) {
+      await sleep(STALE_RETRY_MS);
+      answer = await ask();
+    }
+    return answer;
+  }
+
+  private simulate(tx: Transaction, authMode?: rpc.Api.SimulationAuthMode): Promise<rpc.Api.SimulateTransactionResponse> {
+    return this.fresh(
+      () => this.rpc.simulateTransaction(tx, undefined, authMode),
+      (s) => s.latestLedger >= this.seen.ledger,
+    );
+  }
+
   private async builder(): Promise<TransactionBuilder> {
-    const source = await this.rpc.getAccount(this.feePayer.publicKey());
+    const source = await this.fresh(
+      () => this.rpc.getAccount(this.feePayer.publicKey()),
+      (a) => BigInt(a.sequenceNumber()) >= this.seen.sequence,
+    );
     return new TransactionBuilder(source, {
       fee: BASE_FEE,
       networkPassphrase: this.net.passphrase,
@@ -210,7 +188,7 @@ export class LatticeClient {
   async submit(tx: Transaction, opts: { simulated?: rpc.Api.SimulateTransactionSuccessResponse } = {}): Promise<TxResult> {
     let sim = opts.simulated;
     if (!sim) {
-      const s = await this.rpc.simulateTransaction(tx);
+      const s = await this.simulate(tx);
       if (!rpc.Api.isSimulationSuccess(s)) throw simulationError(s);
       sim = s;
     }
@@ -232,6 +210,7 @@ export class LatticeClient {
     if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       throw new Error(`Transaction ${sent.hash} ${res.status}`);
     }
+    this.seen = { ledger: res.ledger, sequence: BigInt(prepared.sequence) };
     return {
       hash: sent.hash,
       ledger: res.ledger,
@@ -288,11 +267,17 @@ export class LatticeClient {
     return { network: this.net.name, wasmHashes, pqVerifier, edVerifier, guard };
   }
 
-  signersFor(keys: OwnerKeys, d: Deployments): { classical: SignerSpec; pq: SignerSpec } {
+  signersFor(keys: OwnerKeys, d: Deployments): { classical: SignerSpec; pq: SignerSpec };
+  signersFor(keys: SigningKeys, d: Deployments): { classical?: SignerSpec; pq: SignerSpec };
+  signersFor(keys: SigningKeys, d: Deployments): { classical?: SignerSpec; pq: SignerSpec } {
     return {
-      classical: { kind: "external", verifier: d.edVerifier, keyData: keys.classical.publicKey() },
-      pq: { kind: "external", verifier: d.pqVerifier, keyData: keys.pq.keyData() },
+      classical: keys.classical && { kind: "external", verifier: d.edVerifier, keyData: keys.classical.publicKey() },
+      pq: this.pqSigner(keys.pq, d),
     };
+  }
+
+  private pqSigner(key: MlDsaKey, d: Deployments): SignerSpec {
+    return { kind: "external", verifier: d.pqVerifier, keyData: key.keyData() };
   }
 
   /** Deploys a new LATTICE account owned by `keys`. */
@@ -326,7 +311,7 @@ export class LatticeClient {
    */
   async invokeAsAccount(p: {
     account: string;
-    keys: OwnerKeys;
+    keys: SigningKeys;
     deployments: Deployments;
     contract: string;
     method: string;
@@ -336,7 +321,7 @@ export class LatticeClient {
   }): Promise<TxResult> {
     const op = Operation.invokeContractFunction({ contract: p.contract, function: p.method, args: p.args });
     const draft = (await this.builder()).addOperation(op).build();
-    const recorded = await this.rpc.simulateTransaction(draft);
+    const recorded = await this.simulate(draft);
     if (!rpc.Api.isSimulationSuccess(recorded)) throw simulationError(recorded, p.deployments);
 
     const validUntil = recorded.latestLedger + 100;
@@ -368,7 +353,7 @@ export class LatticeClient {
       .build();
     // Simulate again with the real signatures, so the resources include the
     // account's __check_auth, the verifier calls and the guard.
-    const enforced = await this.rpc.simulateTransaction(withAuth, undefined, "enforce");
+    const enforced = await this.simulate(withAuth, "enforce");
     if (!rpc.Api.isSimulationSuccess(enforced)) throw simulationError(enforced, p.deployments);
     return this.submit(withAuth, { simulated: enforced });
   }
@@ -386,15 +371,104 @@ export class LatticeClient {
   }): Promise<TxResult> {
     const token = p.functions.find((f) => TOKEN_FNS.includes(f));
     if (token) throw new Error(`"${token}" cannot be approved: the everyday key moves tokens within their allowance (see set_limit).`);
-    const args = vec([addr(p.account), u32(0), addr(p.contract), vec(p.functions.map(sym))]);
+    const args = [u32(0), addr(p.contract), vec(p.functions.map(sym))];
+    return this.invokeGuard({ account: p.account, keys: p.keys, deployments: p.deployments, method: "set_allowed_calls", args, sign: "both" });
+  }
+
+  /** The keys registered on the account's rule 0, the only rule LATTICE accounts are created with. */
+  async accountSigners(account: string, d: Deployments): Promise<AccountSigner[]> {
+    const rule = (await this.view(account, "get_context_rule", [u32(0)])) as { signers: [string, string, Uint8Array?][]; signer_ids: number[] };
+    return rule.signers.map(([kind, address, keyData], i) => ({
+      id: rule.signer_ids[i],
+      type: kind === "External" && address === d.pqVerifier ? "ml-dsa" : "everyday",
+      spec: kind === "External" ? { kind: "external", verifier: address, keyData: new Uint8Array(keyData!) } : { kind: "delegated", address },
+    }));
+  }
+
+  /**
+   * Registers a second ML-DSA key, so that losing the first does not lock the
+   * owner out. Either key can then act alone. Does nothing if `backup` is
+   * already registered.
+   */
+  async addBackupKey(p: { account: string; keys: SigningKeys; deployments: Deployments; backup: MlDsaKey }): Promise<TxResult | undefined> {
+    const spec = this.pqSigner(p.backup, p.deployments);
+    if ((await this.accountSigners(p.account, p.deployments)).some((s) => sameSigner(s.spec, spec))) return undefined;
+    return this.addSigner(p, spec);
+  }
+
+  /**
+   * Takes back an account with a backup ML-DSA key: registers `newKeys`, then
+   * removes every other key except the backup. The new keys go in first, so an
+   * interrupted recovery never leaves the account without its owner; running
+   * it again finishes the job.
+   */
+  async recoverAccount(p: {
+    account: string;
+    backup: MlDsaKey;
+    newKeys: OwnerKeys;
+    deployments: Deployments;
+    /** Called once the new keys work, before the old ones are removed. */
+    onAdded?: () => void;
+  }): Promise<TxResult[]> {
+    const { classical, pq } = this.signersFor(p.newKeys, p.deployments);
+    const backup = this.pqSigner(p.backup, p.deployments);
+    const before = await this.accountSigners(p.account, p.deployments);
+    if (!before.some((s) => sameSigner(s.spec, backup))) throw new Error("This backup key is not registered on the account");
+    const signing = { account: p.account, keys: { pq: p.backup }, deployments: p.deployments };
+    const txs: TxResult[] = [];
+    for (const k of [pq, classical]) {
+      if (!before.some((s) => sameSigner(s.spec, k))) txs.push(await this.addSigner(signing, k));
+    }
+    p.onAdded?.();
+    for (const s of before) {
+      if (![classical, pq, backup].some((k) => sameSigner(s.spec, k))) txs.push(await this.removeSigner({ ...signing, id: s.id }));
+    }
+    return txs;
+  }
+
+  private addSigner(p: { account: string; keys: SigningKeys; deployments: Deployments }, spec: SignerSpec): Promise<TxResult> {
     return this.invokeAsAccount({
-      account: p.account,
-      keys: p.keys,
-      deployments: p.deployments,
-      contract: p.account,
-      method: "execute",
-      args: [addr(p.deployments.guard), sym("set_allowed_calls"), args],
-      sign: "both",
+      account: p.account, keys: p.keys, deployments: p.deployments, contract: p.account,
+      method: "add_signer", args: [u32(0), signerScVal(spec)], sign: "pq",
+    });
+  }
+
+  /**
+   * Removes a key from the account, signed with `keys.pq`. Refuses to remove
+   * that key itself or the last ML-DSA key: the account could then never be
+   * managed again, and the contracts do not prevent it.
+   */
+  async removeSigner(p: { account: string; keys: SigningKeys; deployments: Deployments; id: number }): Promise<TxResult> {
+    const signers = await this.accountSigners(p.account, p.deployments);
+    const target = signers.find((s) => s.id === p.id);
+    if (!target) throw new Error("This key is not registered on the account");
+    if (target.type === "ml-dsa" && signers.filter((s) => s.type === "ml-dsa").length < 2) {
+      throw new Error("This is the account's only ML-DSA key. Removing it would lock the account for good.");
+    }
+    if (sameSigner(target.spec, this.pqSigner(p.keys.pq, p.deployments))) {
+      throw new Error("This is the key that signs the removal. Use the other ML-DSA key to remove it.");
+    }
+    return this.invokeAsAccount({
+      account: p.account, keys: p.keys, deployments: p.deployments, contract: p.account,
+      method: "remove_signer", args: [u32(0), u32(p.id)], sign: "pq",
+    });
+  }
+
+  /** Sends XLM from the fee payer, for example to fund a new account. */
+  async sendFromFeePayer(to: string, amount: bigint): Promise<TxResult> {
+    const args = [addr(this.feePayer.publicKey()), addr(to), i128(amount)];
+    const op = Operation.invokeContractFunction({ contract: this.nativeAssetContract(), function: "transfer", args });
+    return this.submit((await this.builder()).addOperation(op).build());
+  }
+
+  /**
+   * Calls the guard through the account's own `execute`, as its owner. The
+   * guard's functions all take the account as their first argument.
+   */
+  async invokeGuard(p: { account: string; keys: SigningKeys; deployments: Deployments; method: string; args?: xdr.ScVal[]; sign: SignMode }): Promise<TxResult> {
+    return this.invokeAsAccount({
+      account: p.account, keys: p.keys, deployments: p.deployments, contract: p.account, method: "execute",
+      args: [addr(p.deployments.guard), sym(p.method), vec([addr(p.account), ...(p.args ?? [])])], sign: p.sign,
     });
   }
 
@@ -403,8 +477,8 @@ export class LatticeClient {
     entry: xdr.SorobanAuthorizationEntry,
     validUntil: number,
     account: string,
-    keys: OwnerKeys,
-    signers: { classical: SignerSpec; pq: SignerSpec },
+    keys: SigningKeys,
+    signers: { classical?: SignerSpec; pq: SignerSpec },
     mode: SignMode,
   ): xdr.SorobanAuthorizationEntry {
     const creds = addressCreds(entry);
@@ -414,7 +488,10 @@ export class LatticeClient {
     const ruleIds = new Array(countInvocations(entry.rootInvocation)).fill(0);
     const digest = authDigest(account, payload, ruleIds);
     const sigs: [SignerSpec, Uint8Array][] = [];
-    if (mode === "classical" || mode === "both") sigs.push([signers.classical, keys.classical.sign(digest)]);
+    if (mode === "classical" || mode === "both") {
+      if (!signers.classical || !keys.classical) throw new Error("The everyday key is needed for this signature");
+      sigs.push([signers.classical, keys.classical.sign(digest)]);
+    }
     if (mode === "pq" || mode === "both") sigs.push([signers.pq, keys.pq.sigData(digest)]);
     return withCreds(
       entry,
@@ -429,7 +506,7 @@ export class LatticeClient {
 
   /** Read-only call through simulation. */
   async view(contract: string, method: string, args: xdr.ScVal[] = []): Promise<unknown> {
-    const sim = await this.rpc.simulateTransaction(this.viewTx(contract, method, args));
+    const sim = await this.simulate(this.viewTx(contract, method, args));
     if (!rpc.Api.isSimulationSuccess(sim)) throw simulationError(sim);
     return sim.result ? scValToNative(sim.result.retval) : undefined;
   }
@@ -437,7 +514,7 @@ export class LatticeClient {
   /** Same as `view` but returns the raw ScVal (or undefined on failure). */
   async tryViewRaw(contract: string, method: string, args: xdr.ScVal[] = []): Promise<xdr.ScVal | undefined> {
     try {
-      const sim = await this.rpc.simulateTransaction(this.viewTx(contract, method, args));
+      const sim = await this.simulate(this.viewTx(contract, method, args));
       if (!rpc.Api.isSimulationSuccess(sim)) return undefined;
       return sim.result?.retval;
     } catch {
@@ -446,72 +523,6 @@ export class LatticeClient {
   }
 }
 
-export class SimulationError extends Error {
-  readonly detail: string;
-  constructor(message: string, detail: string) {
-    super(message);
-    this.detail = detail;
-  }
-}
-
-const GUARD_ERRORS: Record<number, string> = {
-  1: "Blocked by the LATTICE guard: this action needs the ML-DSA (post-quantum) signature.",
-  2: "The LATTICE guard is not installed for this account rule.",
-  3: "No signer authenticated.",
-  4: "The rule has no ML-DSA signer, so the guard cannot be installed.",
-  5: "Allowance amounts must not be negative.",
-  6: "The allowance window must be between 1 hour and 30 days.",
-  7: "Too many allowances, approved functions or sensitive functions.",
-  8: "The token amount in the call is unreadable or negative.",
-  9: "Functions that hand over control (upgrade, set_admin, mint, …) always need ML-DSA and cannot be approved for the everyday key.",
-};
-const VERIFIER_ERRORS: Record<number, string> = {
-  1: "ML-DSA key data must be 33 bytes.",
-  2: "Unsupported ML-DSA level.",
-  3: "ML-DSA signature data has the wrong length for the key's level.",
-  4: "The ML-DSA public key does not match the key registered on the account.",
-};
-
-/** Finds the first contract error in the simulation's diagnostic events. */
-export function explainFailure(s: rpc.Api.SimulateTransactionErrorResponse, d?: Deployments): string | undefined {
-  for (const ev of s.events ?? []) {
-    let j: any;
-    try {
-      j = (ev as unknown as { toJson(): any }).toJson();
-    } catch {
-      continue;
-    }
-    const contractId: string | undefined = j?.event?.contract_id;
-    const topics: any[] = j?.event?.body?.v0?.topics ?? [];
-    if (topics[0]?.symbol !== "error") continue;
-    const code = topics[1]?.error?.contract;
-    if (d && contractId === d.guard && typeof code === "number") return GUARD_ERRORS[code];
-    if (d && contractId === d.pqVerifier) {
-      return typeof code === "number" ? VERIFIER_ERRORS[code] : "The ML-DSA signature did not verify.";
-    }
-    if (d && contractId === d.edVerifier) return "The ed25519 signature did not verify.";
-  }
-  return undefined;
-}
-
-function simulationError(s: rpc.Api.SimulateTransactionResponse, d?: Deployments): Error {
-  const errResp = s as rpc.Api.SimulateTransactionErrorResponse;
-  const err = errResp.error ?? "simulation failed";
-  return new SimulationError(explainFailure(errResp, d) ?? summarizeError(err), err);
-}
-
-/** Turns host errors into a readable sentence where we know the code. */
-export function summarizeError(err: string): string {
-  if (/Error\(Contract, #1\)/.test(err) && /lattice|enforce|PqSignatureRequired/i.test(err)) {
-    return "Rejected by LATTICE guard: this action needs the ML-DSA (post-quantum) signature.";
-  }
-  if (/Error\(Auth, InvalidAction\)|Error\(Context, InvalidAction\)/.test(err)) {
-    return "Authorization rejected by the smart account (signature or policy check failed).";
-  }
-  const first = err.split("\n")[0];
-  return first.length > 300 ? first.slice(0, 300) + "…" : first;
-}
-
-export function sleep(ms: number): Promise<void> {
+function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }

@@ -6,7 +6,7 @@ LATTICE has **not** been audited by a third party. This document describes what 
 
 The attacker controls the owner's **everyday (classical) key**: phished, leaked, malware, or broken by a quantum computer. They can sign anything with it and submit any transaction.
 
-The attacker does **not** control the owner's ML-DSA key, which is meant to be kept offline.
+The attacker does **not** control any of the owner's ML-DSA keys (the main one and any backup), which are meant to be kept offline.
 
 ## Guarantees
 
@@ -73,12 +73,15 @@ An end-to-end audit of the contracts, SDK, CLI, scanner, web app, dependencies a
 | 18 | Low (CLI) | Key files were briefly readable by other users before their permissions were set, and any error counted as a "blocked" attack in the demo. | Created with mode 0600; only guard rejections count. |
 | 19 | Low (dependency) | `axios` 1.20.0, through the Stellar SDK, has a known vulnerability (GHSA-6746-99mh-37fc). | Overridden with a fixed version. |
 | 20 | Low (scanner) | Accounts with no active signers were called quantum-vulnerable, and RPC failures were reported as "not found". | Reported as locked, and as a failed scan. |
+| 21 | Low (availability) | Public RPC endpoints are several servers. If one lagged behind, the SDK could report a contract it had just deployed as missing, which stopped the demo. | The SDK asks again until the answer includes its own latest transaction. Test: `an RPC server that lags behind is asked again`. |
 
 Every file in `wasm/` can be rebuilt byte for byte with the compiler pinned in `rust-toolchain.toml`.
 
 ### Known limits
 
-- The ML-DSA key can act alone, at once, and there is no recovery if it is lost.
+- Any ML-DSA key can act alone, at once: there is no delay or veto if one is stolen. A thief who has one can also remove the others.
+- Losing the only ML-DSA key is final. Register a backup key (`lattice backup`), which can replace lost keys (`lattice recover`). Test: `backup_ml_dsa_key_recovers_the_account`.
+- The contracts do not stop an ML-DSA key from removing the last ML-DSA key. The SDK and CLI refuse to.
 - The CLI stores both keys in one file, so a thief who reads that file has both.
 - Several Rust crates used only by tests, plus `heapless` 0.8 inside the older Soroban SDK that `lattice-account` needs, have open advisories.
 

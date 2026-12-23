@@ -11,10 +11,10 @@ npm run setup && npm run demo
 `npm run demo` runs the full scripted demo on Stellar **testnet**:
 - It creates a throwaway fee payer, funded by friendbot.
 - It deploys a LATTICE account and a demo protocol.
-- It runs everyday payments, an attacker with the stolen everyday key (every attack is blocked), lockdown, and recovery with the post-quantum (ML-DSA) key.
+- It runs everyday payments, an attacker with the stolen everyday key (every attack is blocked), lockdown, an upgrade with the post-quantum (ML-DSA) key, and recovery with a backup key after both keys are lost.
 - It finishes with a quantum readiness scan.
 
-It takes about 2 minutes and needs internet access to `soroban-testnet.stellar.org`, `horizon-testnet.stellar.org` and `friendbot.stellar.org`.
+It takes 2 to 4 minutes, depending on testnet, and needs internet access to `soroban-testnet.stellar.org`, `horizon-testnet.stellar.org` and `friendbot.stellar.org`.
 
 Web app (scanner + interactive console): `npm run web`, then open http://localhost:5173.
 
@@ -30,7 +30,7 @@ The compiled wasm is committed in `wasm/` and the testnet contract IDs are in `d
 
 ```bash
 npm run setup            # npm ci + build in sdk/, npm ci in web/
-npm test                 # cargo test --workspace (56 tests) + SDK tests (30)
+npm test                 # cargo test --workspace (57 tests) + SDK tests (36)
 ./scripts/build.sh       # rebuild wasm/ (optional)
 npm run web:build        # type-check + production build of the web app
 ```
@@ -45,6 +45,7 @@ None are required, and no secrets are needed.
 | `LATTICE_RPC_URL` | network default | Soroban RPC override |
 | `LATTICE_HORIZON_URL` | network default | Horizon override |
 | `LATTICE_FEE_PAYER_SECRET` | unset | Use your own fee payer. Without it, the CLI creates one in `.lattice/fee-payer.json` (gitignored, mode 0600) and funds it with friendbot. |
+| `LATTICE_HOME` | `.lattice/` in the current folder | Where the CLI keeps keys and account records. |
 | `NODE_USE_ENV_PROXY` | unset | Set to `1` only if your network forces an HTTP(S) proxy, so that Node's `fetch` uses it. |
 
 ## Where things are
@@ -52,10 +53,11 @@ None are required, and no secrets are needed.
 - `contracts/lattice-verifier`: the ML-DSA verifier (Protocol 30 host functions).
 - `contracts/lattice-guard`: the policy that decides when ML-DSA is required.
 - `contracts/integration-tests/tests/e2e.rs`: end-to-end behaviour with real signatures; the best place to read what the system guarantees.
-- `sdk/src/client.ts`: transaction building and smart-account auth signing.
+- `sdk/src/client.ts`: transaction building, smart-account signing, backup and recovery.
+- `sdk/src/auth.ts`: checks what the RPC server asks the owner to sign.
 - `sdk/src/scan.ts`: the Quantum Readiness Scanner.
-- `sdk/src/cli.ts`: the `lattice` CLI, including the `demo` script.
-- `web/src/main.ts`: the web app.
+- `sdk/src/cli/commands/`: the `lattice` CLI, one file per group of commands; `demo.ts` is the demo script.
+- `web/src/scanner.ts` and `web/src/console.ts`: the two halves of the web app.
 
 ## Conventions
 

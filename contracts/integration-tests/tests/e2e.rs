@@ -287,6 +287,42 @@ impl World {
             .map_err(|err| format!("{err:?}"))
     }
 
+    /// Calls one of the account's own management functions.
+    fn manage(&self, f: &str, args: soroban_sdk::Vec<Val>, sign: Sign) -> Result<(), String> {
+        let e = &self.e;
+        let sc = args.iter().map(|a| scval(e, a)).collect();
+        self.authorize(invocation(&self.account, f, sc), sign);
+        e.try_invoke_contract::<Val, soroban_sdk::Error>(&self.account, &Symbol::new(e, f), args)
+            .map(|_| ())
+            .map_err(|err| format!("{err:?}"))
+    }
+
+    fn add_key(&self, signer: &account::Signer, sign: Sign) -> Result<(), String> {
+        let args = soroban_sdk::vec![&self.e, 0u32.into_val(&self.e), signer.into_val(&self.e)];
+        self.manage("add_signer", args, sign)
+    }
+
+    fn remove_key(&self, signer: &account::Signer, sign: Sign) -> Result<(), String> {
+        let id = account::Client::new(&self.e, &self.account).get_signer_id(signer);
+        let args = soroban_sdk::vec![&self.e, 0u32.into_val(&self.e), id.into_val(&self.e)];
+        self.manage("remove_signer", args, sign)
+    }
+
+    /// Makes later calls sign with the keys made from `seed`. Returns the
+    /// previous keys' signers (classical, ML-DSA).
+    fn use_keys(&mut self, seed: u8) -> (account::Signer, account::Signer) {
+        let keys = Keys::new(seed);
+        let ed_pk = Bytes::from_array(&self.e, &keys.ed.verifying_key().to_bytes());
+        let classical = account::Signer::External(self.ed_verifier.clone(), ed_pk);
+        let pq_data = pq_key_data(&self.e, &keys.pq_pk);
+        let pq = account::Signer::External(self.pq_verifier.clone(), pq_data);
+        self.keys = keys;
+        (
+            std::mem::replace(&mut self.classical, classical),
+            std::mem::replace(&mut self.pq, pq),
+        )
+    }
+
     fn balance(&self) -> i128 {
         TokenClient::new(&self.e, &self.xlm).balance(&self.account)
     }
@@ -663,4 +699,67 @@ fn sdk_signatures_work_with_the_contracts() {
     sign("upgrade_pq");
     protocol.upgrade(&v2);
     assert_eq!(protocol.version(), 2);
+}
+
+/// The owner loses both keys while the account is locked down, and takes it
+/// back with nothing but the backup ML-DSA key.
+#[test]
+fn backup_ml_dsa_key_recovers_the_account() {
+    const OWNER: u8 = 1;
+    const BACKUP: u8 = 2;
+    const NEW: u8 = 3;
+    let mut w = setup();
+    let guard = guard::Client::new(&w.e, &w.guard);
+    assert_eq!(w.transfer(60 * XLM, Sign::Classical), Ok(()));
+
+    w.use_keys(BACKUP);
+    let backup = w.pq.clone();
+    // An unregistered backup key can do nothing.
+    assert!(w.transfer(XLM, Sign::Pq).is_err());
+    w.use_keys(OWNER);
+    // A thief with the everyday key cannot register a key of their own.
+    assert!(w.add_key(&backup, Sign::Classical).is_err());
+    assert_eq!(w.add_key(&backup, Sign::Pq), Ok(()));
+    let lockdown_args = soroban_sdk::vec![&w.e, w.account.into_val(&w.e)];
+    let guard_id = w.guard.clone();
+    assert_eq!(
+        w.execute(
+            &guard_id,
+            "lockdown",
+            lockdown_args.clone(),
+            Sign::Classical
+        ),
+        Ok(())
+    );
+
+    // Recovery: new keys in, lost keys out, all signed by the backup alone.
+    w.use_keys(NEW);
+    let (new_classical, new_pq) = (w.classical.clone(), w.pq.clone());
+    w.use_keys(OWNER);
+    let (old_classical, old_pq) = (w.classical.clone(), w.pq.clone());
+    w.use_keys(BACKUP);
+    assert_eq!(w.add_key(&new_pq, Sign::Pq), Ok(()));
+    assert_eq!(w.add_key(&new_classical, Sign::Pq), Ok(()));
+    assert_eq!(w.remove_key(&old_classical, Sign::Pq), Ok(()));
+    assert_eq!(w.remove_key(&old_pq, Sign::Pq), Ok(()));
+
+    // The new keys lift the lockdown; the guard's limits are unchanged and
+    // still count what the old everyday key spent.
+    w.use_keys(NEW);
+    assert!(w.transfer(XLM, Sign::Classical).is_err());
+    assert_eq!(
+        w.execute(&guard_id, "lift_lockdown", lockdown_args, Sign::Pq),
+        Ok(())
+    );
+    assert_eq!(guard.remaining(&w.account, &0, &w.xlm), 40 * XLM);
+    assert!(w.transfer(41 * XLM, Sign::Classical).is_err());
+    assert_eq!(w.transfer(40 * XLM, Sign::Classical), Ok(()));
+    assert_eq!(w.transfer(500 * XLM, Sign::Pq), Ok(()));
+
+    // The lost keys are worthless now, and the backup still works.
+    w.use_keys(OWNER);
+    assert!(w.transfer(XLM, Sign::Classical).is_err());
+    assert!(w.transfer(XLM, Sign::Pq).is_err());
+    w.use_keys(BACKUP);
+    assert_eq!(w.transfer(XLM, Sign::Pq), Ok(()));
 }
