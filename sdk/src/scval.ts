@@ -106,11 +106,19 @@ export interface GuardParams {
   allowedCalls?: Record<string, string[]>;
 }
 
+/** Rejects allowance windows the guard contract does not accept. */
+export function checkWindow(secs: number): number {
+  if (!Number.isInteger(secs) || secs < 3_600 || secs > 30 * 86_400) {
+    throw new Error("The allowance window must be a whole number of seconds from 3600 (1 hour) to 2592000 (30 days)");
+  }
+  return secs;
+}
+
 export function guardParamsScVal(p: GuardParams): xdr.ScVal {
   return struct({
     pq_verifier: addr(p.pqVerifier),
     limits: sortedMap(Object.entries(p.limits).map(([t, v]) => [addr(t), i128(v)])),
-    window_secs: u64(p.windowSecs),
+    window_secs: u64(checkWindow(p.windowSecs)),
     sensitive_fns: vec((p.sensitiveFns ?? []).map(sym)),
     allowed_calls: sortedMap(Object.entries(p.allowedCalls ?? {}).map(([c, fns]) => [addr(c), vec(fns.map(sym))])),
   });

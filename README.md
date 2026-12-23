@@ -113,18 +113,18 @@ node sdk/dist/cli.js limit xlm 250 --from alice                    # change the 
 node sdk/dist/cli.js scan <address> [--json]
 ```
 
-Other options: `create --window <seconds>` (allowance window) and `create --allow C…:vote+claim` (functions approved for the everyday key). Amounts use the token's own decimals. `call` refuses to sign if the function would also authorize other calls, such as a token transfer; it lists them, and `--allow-nested` accepts them. Add `--network mainnet|local` to any command.
+`--from` takes an account name or its `C…` address. Each key name holds one account per network. Other options: `create --window <seconds>` (allowance window, 1 hour to 30 days) and `create --allow C…:vote+claim` (functions approved for the everyday key). Amounts use the token's own decimals. `call` refuses to sign if the function would also authorize other calls, such as a token transfer; it lists them, and `--allow-nested` accepts them. Add `--network mainnet|local` to any command.
 
 ### Tests
 
 ```bash
-npm test   # cargo test --workspace (56 tests) + SDK tests (26)
+npm test   # cargo test --workspace (56 tests) + SDK tests (30)
 ```
 
 - `lattice-verifier`: 10 tests, including a cross-implementation vector (the key from seed `[7;32]` gives the same key data in Rust and TypeScript) and a cost report.
 - `lattice-guard`: 31 policy unit tests, including unapproved calls under any name, and a thief who spends whenever possible for three days without ever exceeding the limit in any window.
 - `integration-tests`: 15 end-to-end tests with real signatures, including accounts and signatures made by the TypeScript SDK: everyday payments, an over-limit payment, a stolen key trying to upgrade, an attacker's own ML-DSA key, signer tampering, lockdown, limit changes, replay, and an existing account adopting LATTICE in place.
-- SDK: 26 tests (exact amounts, refusing to sign calls a dishonest RPC server adds, XDR map ordering, auth digest, ML-DSA vectors, key files, and the scanner's refusal to pass what it cannot verify).
+- SDK and CLI: 30 tests (exact amounts, never losing track of an account, refusing to sign calls a dishonest RPC server adds, XDR map ordering, auth digest, ML-DSA vectors, key files, and the scanner's refusal to pass what it cannot verify).
 
 To rebuild the wasm: `./scripts/build.sh` (Stellar CLI 30.0.1, Rust with `wasm32v1-none`).
 

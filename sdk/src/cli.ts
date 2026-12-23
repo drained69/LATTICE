@@ -19,7 +19,7 @@ import {
   type TxResult,
 } from "./client.js";
 import { fromHex, fromKeyFile, newOwnerKeys, toKeyFile, type KeyFile, type MlDsaLevel, type OwnerKeys } from "./keys.js";
-import { addr, bytes, i128, parseUnits, sym, u32, u64, vec } from "./scval.js";
+import { addr, bytes, checkWindow, i128, parseUnits, sym, u32, u64, vec } from "./scval.js";
 import { Scanner, type ScanReport } from "./scan.js";
 
 // ------------------------------------------------------------------ output
@@ -88,6 +88,14 @@ function accountId(net: string, nameOrId: string): string {
   const id = accounts()[net]?.[nameOrId];
   if (!id) throw new Error(`No LATTICE account "${nameOrId}" on ${net}. Run: lattice create --name ${nameOrId}`);
   return id;
+}
+
+/** The account and its keys, given its name or its address. */
+function openAccount(net: string, nameOrId: string): { id: string; keys: OwnerKeys } {
+  const id = accountId(net, nameOrId);
+  const name = id === nameOrId ? Object.entries(accounts()[net] ?? {}).find(([, v]) => v === id)?.[0] : nameOrId;
+  if (!name) throw new Error(`No keys known for ${id}. Add its key name to ${statePath("accounts.json")}: {"${net}": {"<key name>": "${id}"}}`);
+  return { id, keys: loadKeys(name) };
 }
 
 function client(opts: { network?: string }): LatticeClient {
@@ -252,7 +260,7 @@ program
   .description("Deploy a LATTICE account for a key pair")
   .option("--name <name>", "key and account name", "owner")
   .option("--xlm-limit <xlm>", "XLM the everyday key may move per window", "100")
-  .option("--window <seconds>", "allowance window", "86400")
+  .option("--window <seconds>", "allowance window, from 3600 (1 hour) to 2592000 (30 days)", "86400")
   .option("--fund <xlm>", "XLM to send the new account from the fee payer", "0")
   .option("--allow <calls>", "functions the everyday key may call alone, e.g. C…:vote+claim,C…:set_fee")
   .action((o) =>
@@ -260,18 +268,25 @@ program
       const cl = client(program.opts());
       const d = await requireInfra(cl);
       const keys = loadKeys(o.name);
-      const xlmSac = cl.nativeAssetContract();
-      step(`Creating LATTICE account "${o.name}"`);
-      const { contractId, tx } = await cl.createAccount(keys, d, {
-        limits: { [xlmSac]: toStroops(o.xlmLimit) },
-        windowSecs: Number(o.window),
+      // A second account under this name would replace the only record of the first.
+      const existing = accounts()[cl.net.name]?.[o.name];
+      if (existing) {
+        throw new Error(`"${o.name}" already has a LATTICE account on ${cl.net.name}: ${existing}\n  For another one, create keys with a new name: lattice keygen --name <name>`);
+      }
+      // Read every option before deploying, so that a typo cannot leave a half-made account.
+      const fund = toStroops(o.fund);
+      const guard = {
+        limits: { [cl.nativeAssetContract()]: toStroops(o.xlmLimit) },
+        windowSecs: checkWindow(Number(o.window)),
         allowedCalls: parseAllowedCalls(o.allow),
-      });
+      };
+      step(`Creating LATTICE account "${o.name}"`);
+      const { contractId, tx } = await cl.createAccount(keys, d, guard);
       saveAccount(cl.net.name, o.name, contractId);
       ok(`account ${contractId}`);
       link(tx);
-      if (Number(o.fund) > 0) {
-        const r = await fundFromFeePayer(cl, contractId, toStroops(o.fund));
+      if (fund > 0n) {
+        const r = await fundFromFeePayer(cl, contractId, fund);
         ok(`funded with ${o.fund} XLM`);
         link(r);
       }
@@ -332,11 +347,13 @@ program
     run(async () => {
       const cl = client(program.opts());
       const d = await requireInfra(cl);
-      const id = accountId(cl.net.name, o.from);
+      const { id, keys } = openAccount(cl.net.name, o.from);
       const token = o.token ?? cl.nativeAssetContract();
       const units = await tokenUnits(cl, token, amount, o.decimals);
+      if (units === 0n) throw new Error("The amount must be more than 0");
+      if (((await cl.view(token, "balance", [addr(id)])) as bigint) < units) throw new Error(`The account holds less than ${amount} of this token`);
       const r = await cl.invokeAsAccount({
-        account: id, keys: loadKeys(o.from), deployments: d, contract: token, method: "transfer",
+        account: id, keys, deployments: d, contract: token, method: "transfer",
         args: [addr(id), addr(to), i128(units)], sign: o.sign as SignMode,
       });
       ok(`sent ${amount} to ${to}`);
@@ -357,9 +374,9 @@ program
     run(async () => {
       const cl = client(program.opts());
       const d = await requireInfra(cl);
-      const id = accountId(cl.net.name, o.from);
+      const { id, keys } = openAccount(cl.net.name, o.from);
       const r = await cl.invokeAsAccount({
-        account: id, keys: loadKeys(o.from), deployments: d, contract: contractId, method: fn,
+        account: id, keys, deployments: d, contract: contractId, method: fn,
         args: args.map(parseArg), sign: o.sign as SignMode,
         approveExtra: (calls) => {
           info(`also authorizes:\n    ${calls.join("\n    ")}`);
@@ -382,9 +399,9 @@ function guardCall(name: string, desc: string, method: string, defaultSign: Sign
       run(async () => {
         const cl = client(program.opts());
         const d = await requireInfra(cl);
-        const id = accountId(cl.net.name, o.from);
+        const { id, keys } = openAccount(cl.net.name, o.from);
         const r = await cl.invokeAsAccount({
-          account: id, keys: loadKeys(o.from), deployments: d, contract: id, method: "execute",
+          account: id, keys, deployments: d, contract: id, method: "execute",
           args: [addr(d.guard), sym(method), vec([addr(id)])], sign: o.sign as SignMode,
         });
         ok(`${method} done`);
@@ -406,11 +423,11 @@ program
     run(async () => {
       const cl = client(program.opts());
       const d = await requireInfra(cl);
-      const id = accountId(cl.net.name, o.from);
+      const { id, keys } = openAccount(cl.net.name, o.from);
       const token = tokenArg === "xlm" ? cl.nativeAssetContract() : tokenArg;
       const units = await tokenUnits(cl, token, amount, o.decimals);
       const r = await cl.invokeAsAccount({
-        account: id, keys: loadKeys(o.from), deployments: d, contract: id, method: "execute",
+        account: id, keys, deployments: d, contract: id, method: "execute",
         args: [addr(d.guard), sym("set_limit"), vec([addr(id), u32(0), addr(token), i128(units)])], sign: "both",
       });
       ok(`everyday allowance is now ${amount}`);
@@ -428,8 +445,9 @@ program
     run(async () => {
       const cl = client(program.opts());
       const d = await requireInfra(cl);
+      const { id, keys } = openAccount(cl.net.name, o.from);
       const r = await cl.setAllowedCalls({
-        account: accountId(cl.net.name, o.from), keys: loadKeys(o.from), deployments: d, contract: contractId, functions,
+        account: id, keys, deployments: d, contract: contractId, functions,
       });
       ok(functions.length ? `everyday key may call ${functions.join(", ")}` : "approval removed");
       link(r);

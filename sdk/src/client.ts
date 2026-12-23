@@ -337,7 +337,7 @@ export class LatticeClient {
     const op = Operation.invokeContractFunction({ contract: p.contract, function: p.method, args: p.args });
     const draft = (await this.builder()).addOperation(op).build();
     const recorded = await this.rpc.simulateTransaction(draft);
-    if (!rpc.Api.isSimulationSuccess(recorded)) throw simulationError(recorded);
+    if (!rpc.Api.isSimulationSuccess(recorded)) throw simulationError(recorded, p.deployments);
 
     const validUntil = recorded.latestLedger + 100;
     const signers = this.signersFor(p.keys, p.deployments);
