@@ -27,8 +27,9 @@ export function renderExamples() {
   }
 }
 
-function ringColor(score: number) {
-  return score >= 90 ? "var(--mint)" : score >= 50 ? "var(--amber)" : "var(--red)";
+function gradeColors(score: number) {
+  const name = score >= 90 ? "green" : score >= 50 ? "amber" : "red";
+  return `--c:var(--${name});--c-tint:${name === "amber" ? "#fff6dc" : `var(--${name}-tint)`}`;
 }
 
 function renderReport(r: ScanReport): string {
@@ -38,19 +39,19 @@ function renderReport(r: ScanReport): string {
   const controllers = r.controllers.length
     ? `<div class="controllers"><h4>Controlled by</h4>${r.controllers
         .map(
-          (c) => `<div class="ctl"><span class="tag ${c.quantumSafe ? "safe" : "unsafe"}">${c.quantumSafe ? "PQ-SAFE" : "CLASSICAL"}</span>
+          (c) => `<div class="ctl"><span class="tag ${c.quantumSafe ? "safe" : "unsafe"}">${c.quantumSafe ? "Post-quantum" : "Classical only"}</span>
             <span>${esc(c.role)}</span>${c.address !== r.address ? `<a href="#" data-scan="${c.address}"><code>${short(c.address)}</code></a>` : ""}
             <span class="muted">${esc(c.summary)}</span></div>`,
         )
         .join("")}</div>`
     : "";
   return `<article class="report">
-    <div class="report-top">
-      <div class="ring" style="--p:${r.score};--c:${ringColor(r.score)}"><div><b>${r.grade}</b><small>${r.score}/100</small></div></div>
+    <div class="report-top" style="${gradeColors(r.score)}">
+      <div class="ring"><div><b>${r.grade}</b><small>${r.score}/100</small></div></div>
       <div>
         <p class="verdict">${esc(r.verdict)}</p>
         <div class="addr">${esc(r.address)}</div>
-        <div class="badges"><span class="badge">${esc(r.kind)}</span>${r.xlmBalance && Number(r.xlmBalance) > 0 ? `<span class="badge">${Number(r.xlmBalance).toLocaleString()} XLM held</span>` : ""}<span class="badge">${esc(r.network)}</span></div>
+        <div class="badges"><span class="badge">${esc(r.kind.replace("-", " "))}</span>${r.xlmBalance && Number(r.xlmBalance) > 0 ? `<span class="badge">${Number(r.xlmBalance).toLocaleString()} XLM held</span>` : ""}<span class="badge">${esc(r.network)}</span></div>
       </div>
     </div>
     <ul class="findings">${findings}</ul>
@@ -72,6 +73,7 @@ async function scan(address: string) {
   try {
     const report = await new Scanner(reader, D).scan(address);
     out.innerHTML = renderReport(report);
+    history.replaceState(null, "", `#scan=${address}`); // a link to this report
     out.querySelectorAll<HTMLAnchorElement>("[data-scan]").forEach((a) =>
       a.addEventListener("click", (e) => {
         e.preventDefault();
@@ -84,6 +86,15 @@ async function scan(address: string) {
   } finally {
     $<HTMLButtonElement>("scan-btn").disabled = false;
   }
+}
+
+/** Opens the report named in a shared link (#scan=ADDRESS). */
+export function scanFromLink() {
+  const address = /^#scan=([GC][A-Z2-7]{55})$/.exec(location.hash)?.[1];
+  if (!address) return;
+  $<HTMLInputElement>("scan-input").value = address;
+  $("scan").scrollIntoView();
+  void scan(address);
 }
 
 $("scan-form").addEventListener("submit", (e) => {

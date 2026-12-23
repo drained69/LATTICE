@@ -1,6 +1,9 @@
 import "./polyfill";
+import "@fontsource-variable/archivo/wdth.css";
+import "@fontsource-variable/geist-mono";
+import "./style.css";
 import { renderSteps } from "./console";
-import { renderExamples } from "./scanner";
+import { renderExamples, scanFromLink } from "./scanner";
 import { $, D, explorer, kvRow } from "./shared";
 
 function renderDeployments() {
@@ -17,3 +20,4 @@ function renderDeployments() {
 renderExamples();
 renderDeployments();
 renderSteps();
+scanFromLink();

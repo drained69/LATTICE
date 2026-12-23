@@ -4,55 +4,64 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LATTICE · Post-quantum security for Stellar</title>
-    <meta name="description" content="LATTICE adds ML-DSA (FIPS 204) post-quantum signatures to Stellar smart accounts using Protocol 30, and scans any address for quantum readiness." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1020'/%3E%3Cpath d='M8 8h16M8 16h16M8 24h16M8 8v16M16 8v16M24 8v16' stroke='%2378f0c8' stroke-width='2'/%3E%3C/svg%3E" />
-    <link rel="stylesheet" href="/src/style.css" />
+    <meta name="description" content="A stolen key should not be enough to take over a protocol. LATTICE makes Stellar smart accounts ask for a post-quantum ML-DSA signature whenever it matters." />
+    <meta name="theme-color" content="#1f35ff" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://lattice-stellar.vercel.app/" />
+    <meta property="og:title" content="LATTICE · Post-quantum security for Stellar" />
+    <meta property="og:description" content="Your key leaks. Your protocol holds. Attack a live account on Stellar testnet and see what a stolen key can do." />
+    <meta property="og:image" content="https://lattice-stellar.vercel.app/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>
-    <div class="grid-bg" aria-hidden="true"></div>
-
-    <header class="nav">
-      <a class="brand" href="#top">
-        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0f172a"/><path d="M8 8h16M8 16h16M8 24h16M8 8v16M16 8v16M24 8v16" stroke="#78f0c8" stroke-width="2"/><circle cx="16" cy="16" r="3" fill="#78f0c8"/></svg>
-        <span>LATTICE</span>
-      </a>
-      <nav>
-        <a href="#scan">Scan</a>
-        <a href="#try">Try it</a>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="nav" id="top">
+      <a class="brand" href="#top"><svg class="mark" viewBox="0 0 45 40" width="32" height="28" aria-hidden="true" fill="currentColor"><polygon points="10.6,5 4.0,35 34.0,35 35.87,26.5 14.37,26.5 19.1,5"/><polygon points="25.1,5 40.6,5 37.19,20.5 21.69,20.5"/></svg><span>LATTICE</span></a>
+      <nav aria-label="Sections">
+        <a href="#try">Live attack</a>
+        <a href="#scan">Scanner</a>
         <a href="#how">How it works</a>
-        <a href="https://github.com/drained69/LATTICE" target="_blank" rel="noopener">GitHub</a>
+        <a href="#stellar">Built on Stellar</a>
+        <a href="#live">Contracts</a>
       </nav>
-      <span class="net-pill" id="net-pill">testnet</span>
+      <a class="btn small ghost" href="https://github.com/drained69/LATTICE" target="_blank" rel="noopener">GitHub</a>
     </header>
 
-    <main id="top">
-      <section class="hero" id="scan">
-        <p class="eyebrow">Protocol 30 “Bell” · ML-DSA · FIPS 204</p>
-        <h1>Make the keys that control Stellar <em>quantum-safe</em>.</h1>
-        <p class="lede">
-          Almost every Stellar account, wallet and protocol admin relies on classical keys, which a
-          large quantum computer could break. LATTICE plugs a post-quantum ML-DSA signer into any
-          OpenZeppelin smart account and requires it for everything that matters: upgrades,
-          admin changes and large transfers. Everyday payments stay one tap.
-        </p>
-
-        <form class="scan-box" id="scan-form" autocomplete="off">
-          <label for="scan-input" class="sr-only">Stellar address</label>
-          <input id="scan-input" spellcheck="false" placeholder="Paste any G… account or C… contract to check its quantum readiness" />
-          <button type="submit" id="scan-btn">Scan</button>
-        </form>
-        <div class="examples" id="examples"></div>
-        <div id="scan-result" aria-live="polite"></div>
+    <main id="main">
+      <section class="hero">
+        <div class="wrap">
+          <h1>Your key leaks. <br />Your protocol holds.</h1>
+          <div class="hero-grid">
+            <div>
+              <p class="lede">LATTICE makes a Stellar smart account ask for a second, post-quantum signature whenever the damage could be serious. Everyday payments still need only your everyday key.</p>
+              <div class="cta">
+                <a class="btn white" href="#try">Attack a live account</a>
+                <a class="btn outline" href="#scan">Scan an address</a>
+              </div>
+            </div>
+            <div class="record">
+              <p>What the everyday key could do alone, recorded on Stellar testnet on 23 December 2026</p>
+              <ul>
+            <li><code>transfer</code><span>25 XLM, inside the allowance</span><a href="https://stellar.expert/explorer/testnet/tx/b7d06eba238de40e376df678cb9860e1d485e5d45d82737dcc98f32fd2f19088" target="_blank" rel="noopener">Allowed</a></li>
+            <li><code>set_fee</code><span>a function the owner approved</span><a href="https://stellar.expert/explorer/testnet/tx/7a02360c1a8395d137c50d593d847e59d0dc94f7dca726883a4b314e4182f86b" target="_blank" rel="noopener">Allowed</a></li>
+            <li><code>transfer</code><span>900 XLM to the thief</span><b>Blocked</b></li>
+            <li><code>upgrade</code><span>swap in malicious code</span><b>Blocked</b></li>
+            <li><code>set_admin</code><span>take over the protocol</span><b>Blocked</b></li>
+            <li><code>remove_policy</code><span>uninstall LATTICE</span><b>Blocked</b></li>
+              </ul>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section class="section" id="try">
-        <div class="section-head">
-          <h2>Try it: attack your own account</h2>
-          <p>
-            Everything runs in this page on Stellar testnet. Your browser generates an ed25519 key
-            and an ML-DSA-44 key, deploys a LATTICE account, and makes it the admin of a small
-            upgradeable protocol. Then play the attacker.
-          </p>
+      <section class="wrap section" id="try">
+        <div class="head">
+          <h2>Steal the key. <br />See how far you get.</h2>
+          <div>
+            <p>This page makes your keys, deploys a LATTICE account on Stellar testnet and puts it in charge of a small protocol. Then you play the thief who has the everyday key. Every result comes from the network.</p>
+            <div class="story"><button class="btn" id="btn-story">Run the whole story</button><span id="story-note">About 2 minutes. Or go step by step below.</span></div>
+          </div>
         </div>
 
         <div class="console">
@@ -61,18 +70,18 @@
               <div class="step-n">1</div>
               <div class="step-body">
                 <h3>Generate keys</h3>
-                <p class="muted">An everyday ed25519 key and a post-quantum ML-DSA-44 key, made in your browser.</p>
+                <p>An everyday ed25519 key, a post-quantum ML-DSA-44 key and a backup ML-DSA-44 key, made in your browser.</p>
                 <div class="kv" id="keys-out"></div>
-                <button class="btn" id="btn-keys">Generate keys</button>
+                <button class="btn gold" id="btn-keys">Generate keys</button>
               </div>
             </li>
             <li class="step" id="step-deploy">
               <div class="step-n">2</div>
               <div class="step-body">
-                <h3>Deploy the LATTICE account and a protocol</h3>
-                <p class="muted">Funds a testnet fee payer, deploys your account (everyday allowance: 100 XLM/day), funds it with 1,000 XLM, deploys a protocol whose admin is your account, and approves its <code>set_fee</code> for the everyday key.</p>
+                <h3>Deploy the account and a protocol</h3>
+                <p>Your account gets 1,000 XLM, a 100 XLM daily allowance and the backup key. It becomes the protocol's admin, and approves <code>set_fee</code> for the everyday key.</p>
                 <div class="kv" id="deploy-out"></div>
-                <button class="btn" id="btn-deploy" disabled>Deploy (≈30 s)</button>
+                <button class="btn gold" id="btn-deploy" disabled>Deploy (≈40 s)</button>
               </div>
             </li>
             <li class="step" id="step-play">
@@ -86,65 +95,91 @@
           </ol>
           <div class="log-wrap">
             <div class="log-head"><span>Activity</span><button class="link" id="btn-reset">Start over</button></div>
-            <ul class="log" id="log"><li class="log-empty">Transactions appear here, with links to the block explorer.</li></ul>
+            <ul class="log" id="log" aria-live="polite"><li class="log-empty">Transactions appear here, with links to the block explorer.</li></ul>
           </div>
         </div>
       </section>
 
-      <section class="section" id="how">
-        <div class="section-head">
-          <h2>How it works</h2>
-          <p>LATTICE adds two small contracts to the OpenZeppelin smart account framework. Nothing in the account's own authorization logic changes, so existing smart accounts can switch without redeploying.</p>
+      <section class="wrap section" id="scan">
+        <div class="head">
+          <h2>Who really controls <br />that address?</h2>
+          <p>Paste any testnet account, token or contract. The scanner follows its admin keys on-chain and grades how it would survive a stolen key or a quantum computer. Anything it cannot verify never passes.</p>
         </div>
-        <div class="cards">
-          <article class="card">
-            <div class="card-tag">Contract</div>
-            <h3>lattice-verifier</h3>
-            <p>Checks ML-DSA signatures with the Protocol 30 host function. ML-DSA keys are 1,312–2,592 bytes but accounts store at most 256 per signer, so the account stores a 33-byte <b>commitment</b> (level ‖ sha256(key)) and the full key travels with each signature.</p>
-            <div class="stat"><b id="stat-cpu">1.7M</b><span>CPU instructions per ML-DSA-44 check (under 0.5% of a transaction's limit)</span></div>
-          </article>
-          <article class="card">
-            <div class="card-tag">Contract</div>
-            <h3>lattice-guard</h3>
-            <p>A policy that decides when the post-quantum key is required. The everyday key can spend its allowance and call functions you approved. <b>Everything else</b> needs ML-DSA, whatever the function is called.</p>
-            <div class="stat"><b>1 tap</b><span>to pull lockdown: freezes the account into ML-DSA-only mode</span></div>
-          </article>
-          <article class="card">
-            <div class="card-tag">Tooling</div>
-            <h3>SDK, CLI and scanner</h3>
-            <p>TypeScript SDK and the <code>lattice</code> CLI (also <code>stellar lattice</code>) for keys, accounts and signing. The scanner traces who controls any address, down to the key, and grades it.</p>
-            <div class="stat"><b>0</b><span>redeploys to upgrade an existing OpenZeppelin smart account</span></div>
-          </article>
-        </div>
+        <form class="scan-box" id="scan-form" autocomplete="off">
+          <label for="scan-input" class="sr-only">Stellar address</label>
+          <input id="scan-input" spellcheck="false" placeholder="G… account or C… contract" />
+          <button class="btn" type="submit" id="scan-btn">Scan</button>
+        </form>
+        <div class="examples" id="examples"></div>
+        <div id="scan-result" aria-live="polite"></div>
+      </section>
 
-        <div class="table-wrap">
-          <table class="rules">
-            <thead><tr><th>Action</th><th>Everyday key alone</th><th>Needs ML-DSA</th></tr></thead>
-            <tbody>
-              <tr><td>Token transfer or burn within the allowance (rolling 24 h by default)</td><td class="yes">✓</td><td></td></tr>
-              <tr><td>Token movement over the allowance, or of a token without one</td><td></td><td class="pq">✓</td></tr>
-              <tr><td><code>upgrade</code>, <code>set_admin</code>, ownership and role changes, <code>mint</code>, <code>clawback</code> on any contract</td><td></td><td class="pq">✓</td></tr>
-              <tr><td>Managing the account: signers, rules, policies, <code>execute</code></td><td></td><td class="pq">✓</td></tr>
-              <tr><td>Deploying contracts</td><td></td><td class="pq">✓</td></tr>
-              <tr><td>A function the owner approved on a specific contract</td><td class="yes">✓</td><td></td></tr>
-              <tr><td>Token approvals (revoking is allowed)</td><td></td><td class="pq">✓</td></tr>
-              <tr><td>Any other contract call, whatever its name</td><td></td><td class="pq">✓</td></tr>
-              <tr><td>Pulling the lockdown switch</td><td class="yes">✓</td><td></td></tr>
-              <tr><td>Anything while in lockdown</td><td></td><td class="pq">✓</td></tr>
-            </tbody>
-          </table>
+      <section class="section how" id="how">
+        <div class="wrap">
+          <div class="head">
+            <h2>One question, <br />asked on every call.</h2>
+            <p>Could this call do serious damage? If so, the everyday key is not enough. The check runs inside the account's own authorization, so no app can skip it.</p>
+          </div>
+          <ol class="flow">
+            <li><b>Sign</b><p>You sign with the everyday key, or add the ML-DSA key you keep offline.</p><code>__check_auth</code></li>
+            <li><b>Verify</b><p>The account checks every signature. An ML-DSA-44 check costs 1.67M instructions, under 0.5% of a transaction's limit.</p><code>lattice-verifier</code></li>
+            <li><b>Decide</b><p>The guard looks at the contract, the function and the amount, and denies by default. 39 takeover functions can never be approved for the everyday key.</p><code>lattice-guard</code></li>
+            <li><b>Apply or revert</b><p>Allowed calls go through. A denied call reverts the whole transaction.</p><code>PqSignatureRequired</code></li>
+          </ol>
+          <div class="table-wrap">
+            <table class="rules">
+              <thead><tr><th>What the call does</th><th>Everyday key</th><th>With ML-DSA</th></tr></thead>
+              <tbody>
+                <tr><td>Pays within the allowance (rolling 24 hours by default)</td><td class="yes">Allowed</td><td class="yes">Allowed</td></tr>
+                <tr><td>Calls a function you approved on that contract</td><td class="yes">Allowed</td><td class="yes">Allowed</td></tr>
+                <tr><td>Pulls the lockdown switch</td><td class="yes">Allowed</td><td class="yes">Allowed</td></tr>
+                <tr><td>Pays more than the allowance, or a token without one</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
+                <tr><td>Lets someone else spend tokens (<code>approve</code>)</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
+                <tr><td>Upgrades a contract, changes an admin or role, mints, claws back</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
+                <tr><td>Changes the account's keys, rules or guard</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
+                <tr><td>Deploys a contract, or makes any call you have not approved</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
+                <tr><td>Anything else during lockdown</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
+      </section>
 
-        <div class="deployments">
-          <h3>Live on testnet</h3>
-          <div class="kv" id="deployments"></div>
+      <section class="wrap section side" id="stellar">
+        <div class="head">
+          <h2>What it uses <br />on Stellar</h2>
+          <p>The keys, the rules and the signature check all live on-chain. LATTICE uses ten Stellar features and tools, and plugs into OpenZeppelin's smart account framework.</p>
         </div>
+        <ul class="tools">
+          <li><b>ML-DSA host functions</b><span>Check the post-quantum signature on-chain (Protocol 30, CAP-87).</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/contracts/lattice-verifier/src/lib.rs" target="_blank" rel="noopener">lattice-verifier</a></li>
+          <li><b>Smart accounts</b><span>Call the guard whenever the account has to approve something.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/contracts/lattice-account/src/lib.rs" target="_blank" rel="noopener">lattice-account</a></li>
+          <li><b>Soroban contracts</b><span>Hold the verifier, the guard, the account and the demo protocol.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/contracts/lattice-guard/src/lib.rs" target="_blank" rel="noopener">lattice-guard</a></li>
+          <li><b>Stellar Asset Contract</b><span>Moves XLM and other assets, which the guard counts against the allowance.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/contracts/lattice-guard/src/lib.rs" target="_blank" rel="noopener">lattice-guard</a></li>
+          <li><b>Soroban Rust SDK</b><span>Builds and tests every contract.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/contracts/integration-tests/tests/e2e.rs" target="_blank" rel="noopener">e2e.rs</a></li>
+          <li><b>Stellar CLI</b><span>Compiles the contracts reproducibly, and runs LATTICE as a plugin.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/scripts/build.sh" target="_blank" rel="noopener">build.sh</a></li>
+          <li><b>Stellar JavaScript SDK</b><span>Builds, signs and sends every transaction on this page.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/sdk/src/client.ts" target="_blank" rel="noopener">client.ts</a></li>
+          <li><b>Stellar RPC</b><span>Simulates and submits transactions, and reads contract state and code.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/sdk/src/client.ts" target="_blank" rel="noopener">client.ts</a></li>
+          <li><b>Horizon</b><span>Gives the scanner the signers and thresholds of classic accounts.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/sdk/src/scan.ts" target="_blank" rel="noopener">scan.ts</a></li>
+          <li><b>Friendbot</b><span>Funds the throwaway testnet account that pays the fees here.</span><a href="https://github.com/drained69/LATTICE/blob/HEAD/sdk/src/client.ts" target="_blank" rel="noopener">client.ts</a></li>
+        </ul>
+      </section>
+
+      <section class="wrap section" id="live">
+        <div class="head">
+          <h2>Check it yourself.</h2>
+          <p>These contracts are deployed on Stellar testnet, and each address opens in the block explorer. The code is open source, with 93 automated tests that run on every push.</p>
+        </div>
+        <div class="kv ledger" id="deployments"></div>
+        <p class="caveat"><b>Before you trust it with money:</b> LATTICE runs on testnet only and has had no outside audit. A thief with the everyday key can still spend the daily allowance, and anyone holding an ML-DSA key has full control. The <a href="https://github.com/drained69/LATTICE/blob/HEAD/SECURITY.md" target="_blank" rel="noopener">security review</a> covers the rest.</p>
       </section>
     </main>
 
     <footer class="footer">
-      <span>LATTICE · Built for Stellar Hacks: Full Orbit · MIT licensed</span>
-      <span class="muted">Testnet only. Keys made on this page are stored in your browser: do not use them for real funds.</span>
+      <div class="wrap">
+        <a class="brand" href="#top"><svg class="mark" viewBox="0 0 45 40" width="32" height="28" aria-hidden="true" fill="currentColor"><polygon points="10.6,5 4.0,35 34.0,35 35.87,26.5 14.37,26.5 19.1,5"/><polygon points="25.1,5 40.6,5 37.19,20.5 21.69,20.5"/></svg><span>LATTICE</span></a>
+        <p>Built for Stellar Hacks: Full Orbit. MIT licensed. Keys made on this page stay in your browser: never use them for real funds.</p>
+        <a href="https://github.com/drained69/LATTICE" target="_blank" rel="noopener">Source code</a>
+      </div>
     </footer>
 
     <script type="module" src="/src/main.ts"></script>

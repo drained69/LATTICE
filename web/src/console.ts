@@ -1,8 +1,8 @@
 /** The "use it, then attack it" section: keys, a real testnet account and its actions. */
 import { Keypair, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
-  LatticeClient, addr, bytes, fromHex, fromKeyFile, hasOutdatedGuard, i128, newOwnerKeys, sym, toHex, toKeyFile, u32, vec,
-  type KeyFile, type OwnerKeys, type SignMode, type TxResult,
+  LatticeClient, addr, bytes, fromBackupFile, fromHex, fromKeyFile, hasOutdatedGuard, i128, newOwnerKeys, sym, toBackupFile, toHex, toKeyFile, u32, vec,
+  type BackupFile, type KeyFile, type OwnerKeys, type SignMode, type TxResult,
 } from "lattice-sdk";
 import { $, D, XLM, esc, explorer, kvRow, reader } from "./shared";
 
@@ -11,6 +11,12 @@ interface State {
   keys?: KeyFile;
   account?: string;
   protocol?: string;
+  /** The backup ML-DSA key. A real owner keeps it offline, somewhere else. */
+  backup?: BackupFile;
+  /** New keys of a recovery that has not finished. */
+  next?: KeyFile;
+  /** The keys a recovery replaced, to show that they no longer work. */
+  lost?: KeyFile;
 }
 const STORE = "lattice-demo-v2";
 let state: State = JSON.parse(localStorage.getItem(STORE) ?? "{}");
@@ -33,7 +39,7 @@ function log(kind: "ok" | "blocked" | "note" | "fail", text: string, sub?: strin
   ul.querySelector(".log-empty")?.remove();
   const li = document.createElement("li");
   li.className = kind;
-  const icon = { ok: "✓", blocked: "⛔", note: "•", fail: "!" }[kind];
+  const icon = { ok: "✓", blocked: "✕", note: "·", fail: "!" }[kind];
   li.innerHTML = `<span class="icon">${icon}</span><div>${esc(text)}${sub ? `<small>${esc(sub)}</small>` : ""}${
     tx ? `<a href="${tx.explorerUrl}" target="_blank" rel="noopener">${tx.hash.slice(0, 16)}… ↗</a>` : ""
   }</div>`;
@@ -44,9 +50,9 @@ export function renderSteps() {
   const k = $("keys-out");
   if (owner) {
     k.innerHTML =
-      kvRow("everyday key", owner.classical.keypair.publicKey()) +
+      kvRow("Everyday key", owner.classical.keypair.publicKey()) +
       kvRow("ML-DSA-44 key", `${owner.pq.publicKey.length}-byte public key`) +
-      kvRow("on-chain commitment", toHex(owner.pq.keyData()));
+      kvRow("On-chain commitment", toHex(owner.pq.keyData()));
   } else k.innerHTML = "";
   $("step-keys").classList.toggle("done", !!owner);
   $<HTMLButtonElement>("btn-keys").hidden = !!owner;
@@ -54,7 +60,7 @@ export function renderSteps() {
   const dep = $("deploy-out");
   dep.innerHTML = state.account
     ? kvRow("LATTICE account", state.account, explorer(`contract/${state.account}`)) +
-      (state.protocol ? kvRow("protocol (admin = you)", state.protocol, explorer(`contract/${state.protocol}`)) : "")
+      (state.protocol ? kvRow("Protocol you control", state.protocol, explorer(`contract/${state.protocol}`)) : "")
     : "";
   $("step-deploy").classList.toggle("done", !!state.protocol);
   $("step-deploy").classList.toggle("locked", !owner);
@@ -64,15 +70,20 @@ export function renderSteps() {
   renderActions();
 }
 
-$("btn-keys").addEventListener("click", () => {
+$("btn-keys").addEventListener("click", generateKeys);
+
+function generateKeys() {
   owner = newOwnerKeys(44);
   state.keys = toKeyFile(owner);
+  state.backup = toBackupFile(newOwnerKeys(44).pq, D.network, "");
   save();
-  log("note", "Generated an ed25519 key and an ML-DSA-44 key in this browser");
+  log("note", "Generated an everyday key, an ML-DSA-44 key and a backup in this browser");
   renderSteps();
-});
+}
 
-$("btn-deploy").addEventListener("click", async () => {
+$("btn-deploy").addEventListener("click", () => void deploy());
+
+async function deploy() {
   if (!owner) return;
   if (hasOutdatedGuard(D)) {
     log("fail", "Deploying is paused", "The LATTICE guard on testnet is an outdated version and has to be redeployed first (lattice init).");
@@ -99,6 +110,11 @@ $("btn-deploy").addEventListener("click", async () => {
       const fund = await cl.sendFromFeePayer(state.account!, 1_000n * XLM);
       log("ok", "Account funded with 1,000 XLM", undefined, fund);
     }
+    if (state.backup) {
+      btn.textContent = "Registering backup key…";
+      const tx = await cl.addBackupKey({ account: state.account!, keys: owner, deployments: D, backup: fromBackupFile(state.backup) });
+      if (tx) log("ok", "Backup ML-DSA key registered", "signed with the ML-DSA key", tx);
+    }
     btn.textContent = "Deploying protocol…";
     const proto = await cl.deployContract(D.wasmHashes.demo_protocol, [addr(state.account!)]);
     log("ok", "Protocol deployed with your LATTICE account as admin", proto.contractId, proto.tx);
@@ -110,17 +126,19 @@ $("btn-deploy").addEventListener("click", async () => {
   } catch (e) {
     log("fail", "Deployment failed", (e as Error).message);
   } finally {
-    btn.textContent = "Deploy (≈30 s)";
+    btn.textContent = "Deploy (≈40 s)";
     renderSteps();
   }
-});
+}
 
 interface Action {
   label: string;
   who: SignMode;
   expect: "allowed" | "blocked";
   attack?: boolean;
-  run: () => { contract: string; method: string; args: xdr.ScVal[] };
+  /** Sign with these keys instead of the owner's. */
+  keys?: OwnerKeys;
+  run: () => { contract: string; method: string; args: xdr.ScVal[] } | Promise<TxResult>;
 }
 
 function actions(): { title: string; items: Action[] }[] {
@@ -131,7 +149,7 @@ function actions(): { title: string; items: Action[] }[] {
   const attacker = Keypair.random().publicKey();
   const v2 = bytes(fromHex(D.wasmHashes.demo_protocol_v2));
   const guardCall = (m: string) => ({ contract: acct, method: "execute", args: [addr(D.guard), sym(m), vec([addr(acct)])] });
-  return [
+  const groups: { title: string; items: Action[] }[] = [
     {
       title: "Everyday use",
       items: [
@@ -164,6 +182,15 @@ function actions(): { title: string; items: Action[] }[] {
       ],
     },
   ];
+  if (state.backup) {
+    const items: Action[] = [{ label: "Recover with the backup key", who: "pq", expect: "allowed", run: recover }];
+    if (state.lost) {
+      const keys = fromKeyFile(state.lost);
+      items.push({ label: "Pay 1 XLM with the lost keys", who: "both", expect: "blocked", attack: true, keys, run: () => ({ contract: xlm, method: "transfer", args: [addr(acct), addr(attacker), i128(XLM)] }) });
+    }
+    groups.push({ title: "Both keys lost: take the account back", items });
+  }
+  return groups;
 }
 
 function renderActions() {
@@ -182,7 +209,9 @@ function renderActions() {
     for (const a of group.items) {
       const b = document.createElement("button");
       b.className = `act${a.attack ? " attack" : ""}`;
-      b.innerHTML = `<span class="who ${a.who === "classical" ? "classical" : "pq"}">${a.who === "classical" ? "EVERYDAY KEY" : "ML-DSA"}</span>${esc(a.label)}`;
+      b.innerHTML = `<span class="who ${a.who === "classical" ? "classical" : "pq"}">${a.who === "classical" ? "Everyday key" : a.who === "pq" ? "Backup key" : "ML-DSA"}</span>${esc(a.label)}`;
+      b.dataset.label = a.label;
+      b.disabled = busy;
       b.onclick = () => void perform(a, b);
       row.appendChild(b);
     }
@@ -191,28 +220,81 @@ function renderActions() {
   void refreshStatus();
 }
 
+/** Both keys are gone: registers new ones with the backup key and removes the lost ones. */
+async function recover(): Promise<TxResult> {
+  // Saved first, so that a recovery cut off halfway continues with the same keys.
+  state.next ??= toKeyFile(newOwnerKeys(44));
+  save();
+  const newKeys = fromKeyFile(state.next);
+  const txs = await client().recoverAccount({ account: state.account!, backup: fromBackupFile(state.backup!), newKeys, deployments: D });
+  state.lost = state.keys;
+  state.keys = state.next;
+  state.next = undefined;
+  owner = newKeys;
+  save();
+  return txs[txs.length - 1];
+}
+
 let busy = false;
-async function perform(a: Action, btn: HTMLButtonElement) {
-  if (busy || !owner) return;
+/** Runs one action and logs the result. Returns whether it ended as expected. */
+async function perform(a: Action, btn: HTMLButtonElement): Promise<boolean> {
+  if (busy || !owner) return false;
   busy = true;
   btn.classList.add("busy");
   document.querySelectorAll<HTMLButtonElement>(".act").forEach((b) => (b.disabled = true));
-  const call = a.run();
-  const who = a.who === "classical" ? "everyday key" : "everyday + ML-DSA keys";
+  const who = { classical: "the everyday key", both: "the everyday and ML-DSA keys", pq: "the backup ML-DSA key" }[a.who];
+  let result = "failed";
   try {
-    const tx = await client().invokeAsAccount({ account: state.account!, keys: owner, deployments: D, ...call, sign: a.who });
+    const call = await a.run();
+    const tx = "hash" in call ? call : await client().invokeAsAccount({ account: state.account!, keys: a.keys ?? owner, deployments: D, ...call, sign: a.who });
+    result = "allowed";
     log(a.attack ? "fail" : "ok", `${a.label}: allowed`, `signed with ${who}`, tx);
   } catch (e) {
     const msg = (e as Error).message;
     const blocked = /LATTICE guard|Authorization rejected/.test(msg);
+    if (blocked) result = "blocked";
     log(blocked ? "blocked" : "fail", `${a.label}: ${blocked ? "blocked" : "failed"}`, msg);
   } finally {
     busy = false;
     btn.classList.remove("busy");
     document.querySelectorAll<HTMLButtonElement>(".act").forEach((b) => (b.disabled = false));
-    void refreshStatus();
+    if (a.run === recover) renderSteps();
+    else void refreshStatus();
   }
+  return result === a.expect;
 }
+
+/** The whole story in one click: keys, deployment, everyday use, attacks, lockdown and recovery. */
+const STORY = [
+  "Pay 25 XLM", "Set protocol fee to 0.4%", "Drain 400 XLM", "Upgrade protocol to malicious code", "Take over protocol admin",
+  "Remove the LATTICE guard", "Pull lockdown", "Lift lockdown", "Upgrade protocol to v2", "Recover with the backup key", "Pay 1 XLM with the lost keys",
+];
+$("btn-story").addEventListener("click", async () => {
+  const btn = $<HTMLButtonElement>("btn-story");
+  const note = $("story-note");
+  btn.disabled = true;
+  btn.textContent = "Running…";
+  const stop = (why: string) => { note.textContent = why; };
+  try {
+    if (!owner) generateKeys();
+    if (!state.protocol) {
+      note.textContent = "Deploying your account and protocol…";
+      await deploy();
+    }
+    if (!state.protocol) return stop("The deployment did not finish. Run it again to continue.");
+    for (const [i, label] of STORY.entries()) {
+      const action = actions().flatMap((g) => g.items).find((a) => a.label === label);
+      const button = document.querySelector<HTMLButtonElement>(`.act[data-label="${label}"]`);
+      if (!action || !button) continue;
+      note.textContent = `${i + 1} of ${STORY.length}: ${label}`;
+      if (!(await perform(action, button))) return stop(`Stopped at “${label}”. The activity list shows why.`);
+    }
+    stop("Done. The attacks were blocked, and the owner got the account back.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Run the whole story";
+  }
+});
 
 async function refreshStatus() {
   if (!state.account || !state.protocol) return;
@@ -231,11 +313,12 @@ async function refreshStatus() {
   $("status").innerHTML = `
     <div><span>Balance</span><b>${fmt(bal)} XLM</b></div>
     <div><span>Everyday allowance left</span><b>${fmt(left)} XLM</b></div>
-    <div><span>Lockdown</span><b class="${locked ? "red" : ""}">${locked ? "ENGAGED" : "off"}</b></div>
+    <div><span>Lockdown</span><b class="${locked ? "red" : ""}">${locked ? "On" : "Off"}</b></div>
     <div><span>Protocol version</span><b class="${version === 2 ? "mint" : ""}">v${version ?? "?"}</b></div>`;
 }
 
 $("btn-reset").addEventListener("click", () => {
+  if (busy || $<HTMLButtonElement>("btn-story").disabled) return;
   if (!confirm("Forget the keys and account made on this page?")) return;
   state = {};
   owner = undefined;

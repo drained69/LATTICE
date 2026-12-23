@@ -57,6 +57,7 @@ None are required, and no secrets are needed.
 - `sdk/src/auth.ts`: checks what the RPC server asks the owner to sign.
 - `sdk/src/scan.ts`: the Quantum Readiness Scanner.
 - `sdk/src/cli/commands/`: the `lattice` CLI, one file per group of commands; `demo.ts` is the demo script.
+- `sdk/examples/quickstart.mjs`: a short, runnable SDK example.
 - `web/src/scanner.ts` and `web/src/console.ts`: the two halves of the web app.
 
 ## Conventions
