@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" width="96" alt="LATTICE logo">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+  <img src="docs/images/logo.svg" width="96" alt="LATTICE logo">
+</picture>
 
 # LATTICE
 
@@ -108,26 +111,20 @@ sequenceDiagram
 
 ### How the guard decides
 
-The guard denies by default. It stops at the first rule that applies.
+The guard checks these rules in order and stops at the first one that applies.
 
-```mermaid
-flowchart TD
-    A([A call needs approval]) --> B{Signed with ML-DSA?}
-    B -- Yes --> OK([Allow])
-    B -- No --> D{Is it the lockdown switch?}
-    D -- Yes --> OK
-    D -- No --> C{Lockdown on, a contract deployment,<br/>or aimed at the account or the guard?}
-    C -- Yes --> NO([Deny])
-    C -- No --> F{One of the 39 takeover functions?}
-    F -- Yes --> NO
-    F -- No --> G{Token payment, burn or approval?}
-    G -- No --> H{Approved by the owner?}
-    H -- Yes --> OK
-    H -- No --> NO
-    G -- Yes --> I{Within the allowance,<br/>or revoking an approval?}
-    I -- Yes --> OK
-    I -- No --> NO
-```
+| | If the call… | Then |
+|---:|---|---|
+| 1 | is signed with the ML-DSA key | Allow |
+| 2 | deploys a contract | **Deny** |
+| 3 | pulls the lockdown switch | Allow |
+| 4 | happens during lockdown | **Deny** |
+| 5 | targets the account itself or the guard | **Deny** |
+| 6 | is one of the 39 takeover functions | **Deny** |
+| 7 | pays or burns tokens within the allowance, or revokes a token approval | Allow |
+| 8 | pays or burns more than that, or grants a token approval | **Deny** |
+| 9 | is a function the owner approved on that contract | Allow |
+| 10 | is anything else | **Deny** |
 
 The allowance is a rolling window per token, 24 hours by default. The takeover functions, such as `upgrade`, `set_admin`, `transfer_ownership`, `grant_role`, `mint` and `clawback`, can never be approved for the everyday key.
 
