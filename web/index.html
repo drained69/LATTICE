@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LATTICE · Post-quantum security for Stellar</title>
     <meta name="description" content="A stolen key should not be enough to take over a protocol. LATTICE makes Stellar smart accounts ask for a post-quantum ML-DSA signature whenever it matters." />
-    <meta name="theme-color" content="#1f35ff" />
+    <meta name="theme-color" content="#ffffff" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://lattice-stellar.vercel.app/" />
     <meta property="og:title" content="LATTICE · Post-quantum security for Stellar" />
-    <meta property="og:description" content="Your key leaks. Your protocol holds. Attack a live account on Stellar testnet and see what a stolen key can do." />
+    <meta property="og:description" content="A stolen key should not be enough to take over a protocol. Attack a live account on Stellar testnet and see what a stolen key can do." />
     <meta property="og:image" content="https://lattice-stellar.vercel.app/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -25,39 +25,35 @@
         <a href="#stellar">Built on Stellar</a>
         <a href="#live">Contracts</a>
       </nav>
-      <a class="btn small ghost" href="https://github.com/drained69/LATTICE" target="_blank" rel="noopener">GitHub</a>
+      <a class="repo" href="https://github.com/drained69/LATTICE" target="_blank" rel="noopener">GitHub</a>
     </header>
 
     <main id="main">
-      <section class="hero">
-        <div class="wrap">
-          <h1>Your key leaks. <br />Your protocol holds.</h1>
-          <div class="hero-grid">
-            <div>
-              <p class="lede">LATTICE makes a Stellar smart account ask for a second, post-quantum signature whenever the damage could be serious. Everyday payments still need only your everyday key.</p>
-              <div class="cta">
-                <a class="btn white" href="#try">Attack a live account</a>
-                <a class="btn outline" href="#scan">Scan an address</a>
-              </div>
-            </div>
-            <div class="record">
-              <p>What the everyday key could do alone, recorded on Stellar testnet on 23 December 2026</p>
-              <ul>
-            <li><code>transfer</code><span>25 XLM, inside the allowance</span><a href="https://stellar.expert/explorer/testnet/tx/b7d06eba238de40e376df678cb9860e1d485e5d45d82737dcc98f32fd2f19088" target="_blank" rel="noopener">Allowed</a></li>
-            <li><code>set_fee</code><span>a function the owner approved</span><a href="https://stellar.expert/explorer/testnet/tx/7a02360c1a8395d137c50d593d847e59d0dc94f7dca726883a4b314e4182f86b" target="_blank" rel="noopener">Allowed</a></li>
-            <li><code>transfer</code><span>900 XLM to the thief</span><b>Blocked</b></li>
-            <li><code>upgrade</code><span>swap in malicious code</span><b>Blocked</b></li>
-            <li><code>set_admin</code><span>take over the protocol</span><b>Blocked</b></li>
-            <li><code>remove_policy</code><span>uninstall LATTICE</span><b>Blocked</b></li>
-              </ul>
-            </div>
-          </div>
+      <section class="hero wrap">
+        <h1>A stolen key should not be enough to take over a protocol.</h1>
+        <div class="intro">
+          <p>LATTICE gives a Stellar smart account two keys. The everyday key handles small payments. Anything that could ruin you also needs a post-quantum ML-DSA key that you keep offline.</p>
+          <p class="cta"><a class="btn" href="#try">Attack a live account</a> <a href="#scan">Scan an address</a></p>
         </div>
+        <figure class="plate" id="plate">
+          <div class="sig everyday">
+            <h3>Everyday key</h3>
+            <p>ed25519, 64 bytes</p>
+            <div class="hex" id="sig-ed" aria-hidden="true"></div>
+            <ul><li>Pays within the allowance</li><li>Calls functions you approved</li><li>Pulls the lockdown switch</li></ul>
+          </div>
+          <div class="sig pq">
+            <h3>ML-DSA key</h3>
+            <p>ML-DSA-44, 2,420 bytes. Needed for upgrades, admin changes, large payments and new keys.</p>
+            <div class="hex" id="sig-pq" aria-hidden="true"></div>
+          </div>
+          <figcaption>Both signatures, byte for byte and to the same scale, from <a href="https://stellar.expert/explorer/testnet/tx/57371b06c230f98d5e2836504cac57f5185798bb9b79e5be465191e7982ef17e" target="_blank" rel="noopener">the transaction that upgraded the demo protocol</a> on Stellar testnet.</figcaption>
+        </figure>
       </section>
 
       <section class="wrap section" id="try">
         <div class="head">
-          <h2>Steal the key. <br />See how far you get.</h2>
+          <h2>Try to rob an account</h2>
           <div>
             <p>This page makes your keys, deploys a LATTICE account on Stellar testnet and puts it in charge of a small protocol. Then you play the thief who has the everyday key. Every result comes from the network.</p>
             <div class="story"><button class="btn" id="btn-story">Run the whole story</button><span id="story-note">About 2 minutes. Or go step by step below.</span></div>
@@ -72,7 +68,7 @@
                 <h3>Generate keys</h3>
                 <p>An everyday ed25519 key, a post-quantum ML-DSA-44 key and a backup ML-DSA-44 key, made in your browser.</p>
                 <div class="kv" id="keys-out"></div>
-                <button class="btn gold" id="btn-keys">Generate keys</button>
+                <button class="btn" id="btn-keys">Generate keys</button>
               </div>
             </li>
             <li class="step" id="step-deploy">
@@ -81,7 +77,7 @@
                 <h3>Deploy the account and a protocol</h3>
                 <p>Your account gets 1,000 XLM, a 100 XLM daily allowance and the backup key. It becomes the protocol's admin, and approves <code>set_fee</code> for the everyday key.</p>
                 <div class="kv" id="deploy-out"></div>
-                <button class="btn gold" id="btn-deploy" disabled>Deploy (≈40 s)</button>
+                <button class="btn" id="btn-deploy" disabled>Deploy (≈40 s)</button>
               </div>
             </li>
             <li class="step" id="step-play">
@@ -102,52 +98,45 @@
 
       <section class="wrap section" id="scan">
         <div class="head">
-          <h2>Who really controls <br />that address?</h2>
+          <h2>Scan an address</h2>
           <p>Paste any testnet account, token or contract. The scanner follows its admin keys on-chain and grades how it would survive a stolen key or a quantum computer. Anything it cannot verify never passes.</p>
         </div>
         <form class="scan-box" id="scan-form" autocomplete="off">
           <label for="scan-input" class="sr-only">Stellar address</label>
-          <input id="scan-input" spellcheck="false" placeholder="G… account or C… contract" />
+          <input id="scan-input" spellcheck="false" placeholder="G… or C… address" />
           <button class="btn" type="submit" id="scan-btn">Scan</button>
         </form>
         <div class="examples" id="examples"></div>
         <div id="scan-result" aria-live="polite"></div>
       </section>
 
-      <section class="section how" id="how">
-        <div class="wrap">
-          <div class="head">
-            <h2>One question, <br />asked on every call.</h2>
-            <p>Could this call do serious damage? If so, the everyday key is not enough. The check runs inside the account's own authorization, so no app can skip it.</p>
-          </div>
-          <ol class="flow">
-            <li><b>Sign</b><p>You sign with the everyday key, or add the ML-DSA key you keep offline.</p><code>__check_auth</code></li>
-            <li><b>Verify</b><p>The account checks every signature. An ML-DSA-44 check costs 1.67M instructions, under 0.5% of a transaction's limit.</p><code>lattice-verifier</code></li>
-            <li><b>Decide</b><p>The guard looks at the contract, the function and the amount, and denies by default. 39 takeover functions can never be approved for the everyday key.</p><code>lattice-guard</code></li>
-            <li><b>Apply or revert</b><p>Allowed calls go through. A denied call reverts the whole transaction.</p><code>PqSignatureRequired</code></li>
-          </ol>
-          <div class="table-wrap">
-            <table class="rules">
-              <thead><tr><th>What the call does</th><th>Everyday key</th><th>With ML-DSA</th></tr></thead>
-              <tbody>
-                <tr><td>Pays within the allowance (rolling 24 hours by default)</td><td class="yes">Allowed</td><td class="yes">Allowed</td></tr>
-                <tr><td>Calls a function you approved on that contract</td><td class="yes">Allowed</td><td class="yes">Allowed</td></tr>
-                <tr><td>Pulls the lockdown switch</td><td class="yes">Allowed</td><td class="yes">Allowed</td></tr>
-                <tr><td>Pays more than the allowance, or a token without one</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
-                <tr><td>Lets someone else spend tokens (<code>approve</code>)</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
-                <tr><td>Upgrades a contract, changes an admin or role, mints, claws back</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
-                <tr><td>Changes the account's keys, rules or guard</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
-                <tr><td>Deploys a contract, or makes any call you have not approved</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
-                <tr><td>Anything else during lockdown</td><td class="no">Blocked</td><td class="yes">Allowed</td></tr>
-              </tbody>
-            </table>
-          </div>
+      <section class="wrap section" id="how">
+        <div class="head">
+          <h2>What gets through</h2>
+          <p>The guard runs inside the account's own authorization, so no app can skip it. During lockdown, the everyday key can do nothing except pull the switch again.</p>
         </div>
+        <figure class="wall" id="wall">
+          <table>
+            <thead><tr><th>The call</th><th>Everyday key alone</th><th class="blue">With the ML-DSA key</th></tr></thead>
+            <tbody>
+              <tr><td>Pay within the allowance <code>transfer</code></td><td class="track pass"><span class="sr-only">Allowed</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Call a function you approved <code>set_fee</code></td><td class="track pass"><span class="sr-only">Allowed</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Pull the lockdown switch <code>lockdown</code></td><td class="track pass"><span class="sr-only">Allowed</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Pay more than the allowance <code>transfer</code></td><td class="track stop"><span class="sr-only">Blocked</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Let someone else spend tokens <code>approve</code></td><td class="track stop"><span class="sr-only">Blocked</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Replace a contract's code <code>upgrade</code></td><td class="track stop"><span class="sr-only">Blocked</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Hand over admin rights <code>set_admin</code></td><td class="track stop"><span class="sr-only">Blocked</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Change the account's keys or rules <code>remove_policy</code></td><td class="track stop"><span class="sr-only">Blocked</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+              <tr><td>Any call you have not approved</td><td class="track stop"><span class="sr-only">Blocked</span></td><td class="track pass"><span class="sr-only">Allowed</span></td></tr>
+            </tbody>
+          </table>
+          <figcaption>The thick bar is the guard. Lines that cross it go through. Lines that stop there are rejected, and the whole transaction reverts.</figcaption>
+        </figure>
       </section>
 
-      <section class="wrap section side" id="stellar">
+      <section class="wrap section" id="stellar">
         <div class="head">
-          <h2>What it uses <br />on Stellar</h2>
+          <h2>Built on Stellar</h2>
           <p>The keys, the rules and the signature check all live on-chain. LATTICE uses ten Stellar features and tools, and plugs into OpenZeppelin's smart account framework.</p>
         </div>
         <ul class="tools">
@@ -166,7 +155,7 @@
 
       <section class="wrap section" id="live">
         <div class="head">
-          <h2>Check it yourself.</h2>
+          <h2>Live contracts</h2>
           <p>These contracts are deployed on Stellar testnet, and each address opens in the block explorer. The code is open source, with 93 automated tests that run on every push.</p>
         </div>
         <div class="kv ledger" id="deployments"></div>

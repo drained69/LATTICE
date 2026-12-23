@@ -27,9 +27,8 @@ export function renderExamples() {
   }
 }
 
-function gradeColors(score: number) {
-  const name = score >= 90 ? "green" : score >= 50 ? "amber" : "red";
-  return `--c:var(--${name});--c-tint:${name === "amber" ? "#fff6dc" : `var(--${name}-tint)`}`;
+function gradeColor(score: number) {
+  return `var(--${score >= 90 ? "green" : score >= 50 ? "amber" : "red"})`;
 }
 
 function renderReport(r: ScanReport): string {
@@ -46,12 +45,12 @@ function renderReport(r: ScanReport): string {
         .join("")}</div>`
     : "";
   return `<article class="report">
-    <div class="report-top" style="${gradeColors(r.score)}">
-      <div class="ring"><div><b>${r.grade}</b><small>${r.score}/100</small></div></div>
+    <div class="report-top" style="--c:${gradeColor(r.score)}">
+      <div class="grade"><b>${r.grade}</b><small>${r.score} of 100</small></div>
       <div>
         <p class="verdict">${esc(r.verdict)}</p>
         <div class="addr">${esc(r.address)}</div>
-        <div class="badges"><span class="badge">${esc(r.kind.replace("-", " "))}</span>${r.xlmBalance && Number(r.xlmBalance) > 0 ? `<span class="badge">${Number(r.xlmBalance).toLocaleString()} XLM held</span>` : ""}<span class="badge">${esc(r.network)}</span></div>
+        <p class="facts">${[r.kind.replace("-", " "), r.xlmBalance && Number(r.xlmBalance) > 0 ? `${Number(r.xlmBalance).toLocaleString()} XLM held` : "", r.network].filter(Boolean).map(esc).join(", ")}</p>
       </div>
     </div>
     <ul class="findings">${findings}</ul>

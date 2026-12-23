@@ -20,7 +20,10 @@ A stolen key should not be enough to take over a protocol.
 
 </div>
 
-[![The LATTICE web app](docs/images/web-app.png)](https://lattice-stellar.vercel.app)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/signatures-dark.png">
+  <img src="docs/images/signatures.png" alt="Two real signatures printed to the same scale: the everyday key signs with 64 bytes, the ML-DSA key with 2,420 bytes">
+</picture>
 
 LATTICE gives a Stellar smart account two keys and decides, call by call, which one is needed.
 
@@ -73,41 +76,19 @@ The demo creates a throwaway fee payer, funded by friendbot. Every transaction i
 
 ### What each key can do
 
-| Action | Everyday key | With ML-DSA |
-|---|:---:|:---:|
-| Pay within the allowance | Allowed | Allowed |
-| Call a function you approved on that contract | Allowed | Allowed |
-| Pull the lockdown switch | Allowed | Allowed |
-| Pay more than the allowance, or a token without one | **Blocked** | Allowed |
-| Let someone else spend tokens (`approve`) | **Blocked** | Allowed |
-| Upgrade a contract, change an admin or role, mint, claw back | **Blocked** | Allowed |
-| Change the account's own keys, rules or guard | **Blocked** | Allowed |
-| Deploy a contract, or make any call you have not approved | **Blocked** | Allowed |
-| Anything else during lockdown | **Blocked** | Allowed |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/guard-dark.png">
+  <img src="docs/images/guard.png" alt="Nine kinds of call as lines meeting the guard. With the everyday key alone, payments within the allowance, approved functions and lockdown cross it. Larger payments, token approvals, upgrades, admin changes, key changes and unapproved calls stop. With the ML-DSA key, all nine cross.">
+</picture>
 
 ### How a transaction is authorized
 
 Stellar calls the account's `__check_auth` whenever something needs its approval. The rules run there, so no app or website can skip them.
 
-```mermaid
-sequenceDiagram
-    actor Owner
-    participant Stellar as Stellar network
-    participant Account as LATTICE account
-    participant Verifier as Signature verifiers
-    participant Guard as lattice-guard
-    Owner->>Stellar: Transaction signed with one or both keys
-    Stellar->>Account: __check_auth
-    Account->>Verifier: Is each signature valid?
-    Verifier-->>Account: Yes
-    Account->>Guard: enforce(call, signers)
-    alt Allowed
-        Guard-->>Account: OK
-        Account-->>Stellar: Authorized, the call runs
-    else Denied
-        Guard-->>Stellar: PqSignatureRequired, everything reverts
-    end
-```
+1. The owner signs the transaction with one or both keys.
+2. The account checks every signature. `lattice-verifier` checks ML-DSA signatures with Stellar's own host functions.
+3. The account asks `lattice-guard` about each call, and tells it which keys signed.
+4. If the guard allows every call, the transaction runs. If it denies one, everything reverts with `PqSignatureRequired`.
 
 ### How the guard decides
 
@@ -210,9 +191,9 @@ Stage 2 will not make LATTICE redundant: it protects the *keys* of classic accou
 
 ### Live attack
 
-Make keys, deploy your own LATTICE account, and play the thief. **Run the whole story** does it in one click, or you can try each action yourself. Actions outlined in red are attacks, and they should all be blocked.
+Make keys, deploy your own LATTICE account, and play the thief. **Run the whole story** does it in one click, or you can try each action yourself. The result appears next to it, and each transaction links to the block explorer.
 
-![The console after the whole story: attacks blocked and the account recovered](docs/images/console.png)
+![Every action in the live attack with its result: everyday payments allowed, attacks blocked, account recovered](docs/images/console.png)
 
 ### Quantum Readiness Scanner
 

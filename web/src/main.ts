@@ -5,6 +5,7 @@ import "./style.css";
 import { renderSteps } from "./console";
 import { renderExamples, scanFromLink } from "./scanner";
 import { $, D, explorer, kvRow } from "./shared";
+import { ED25519_SIGNATURE, ML_DSA_44_SIGNATURE } from "./signatures";
 
 function renderDeployments() {
   const rows: [string, string][] = [
@@ -17,6 +18,8 @@ function renderDeployments() {
   $("deployments").innerHTML = rows.map(([l, id]) => kvRow(l, id, explorer(`contract/${id}`))).join("");
 }
 
+$("sig-ed").textContent = ED25519_SIGNATURE;
+$("sig-pq").textContent = ML_DSA_44_SIGNATURE;
 renderExamples();
 renderDeployments();
 renderSteps();

@@ -39,12 +39,15 @@ function log(kind: "ok" | "blocked" | "note" | "fail", text: string, sub?: strin
   ul.querySelector(".log-empty")?.remove();
   const li = document.createElement("li");
   li.className = kind;
-  const icon = { ok: "✓", blocked: "✕", note: "·", fail: "!" }[kind];
-  li.innerHTML = `<span class="icon">${icon}</span><div>${esc(text)}${sub ? `<small>${esc(sub)}</small>` : ""}${
+  li.innerHTML = `<div>${esc(text)}${sub ? `<small>${esc(sub)}</small>` : ""}${
     tx ? `<a href="${tx.explorerUrl}" target="_blank" rel="noopener">${tx.hash.slice(0, 16)}… ↗</a>` : ""
   }</div>`;
   ul.prepend(li);
 }
+
+let busy = false;
+/** How each action last ended, shown next to it. */
+const results: Record<string, string> = {};
 
 export function renderSteps() {
   const k = $("keys-out");
@@ -209,7 +212,7 @@ function renderActions() {
     for (const a of group.items) {
       const b = document.createElement("button");
       b.className = `act${a.attack ? " attack" : ""}`;
-      b.innerHTML = `<span class="who ${a.who === "classical" ? "classical" : "pq"}">${a.who === "classical" ? "Everyday key" : a.who === "pq" ? "Backup key" : "ML-DSA"}</span>${esc(a.label)}`;
+      b.innerHTML = `<span>${esc(a.label)}</span><span class="who ${a.who}">${{ classical: "everyday key", both: "ML-DSA key", pq: "backup key" }[a.who]}</span><span class="result ${results[a.label] ?? ""}">${results[a.label] ?? "Run"}</span>`;
       b.dataset.label = a.label;
       b.disabled = busy;
       b.onclick = () => void perform(a, b);
@@ -235,7 +238,6 @@ async function recover(): Promise<TxResult> {
   return txs[txs.length - 1];
 }
 
-let busy = false;
 /** Runs one action and logs the result. Returns whether it ended as expected. */
 async function perform(a: Action, btn: HTMLButtonElement): Promise<boolean> {
   if (busy || !owner) return false;
@@ -244,6 +246,9 @@ async function perform(a: Action, btn: HTMLButtonElement): Promise<boolean> {
   document.querySelectorAll<HTMLButtonElement>(".act").forEach((b) => (b.disabled = true));
   const who = { classical: "the everyday key", both: "the everyday and ML-DSA keys", pq: "the backup ML-DSA key" }[a.who];
   let result = "failed";
+  const cell = btn.querySelector(".result")!;
+  cell.className = "result";
+  cell.textContent = "running";
   try {
     const call = await a.run();
     const tx = "hash" in call ? call : await client().invokeAsAccount({ account: state.account!, keys: a.keys ?? owner, deployments: D, ...call, sign: a.who });
@@ -255,6 +260,9 @@ async function perform(a: Action, btn: HTMLButtonElement): Promise<boolean> {
     if (blocked) result = "blocked";
     log(blocked ? "blocked" : "fail", `${a.label}: ${blocked ? "blocked" : "failed"}`, msg);
   } finally {
+    results[a.label] = result;
+    cell.className = `result ${result}`;
+    cell.textContent = result;
     busy = false;
     btn.classList.remove("busy");
     document.querySelectorAll<HTMLButtonElement>(".act").forEach((b) => (b.disabled = false));
@@ -323,6 +331,7 @@ $("btn-reset").addEventListener("click", () => {
   state = {};
   owner = undefined;
   current = undefined;
+  for (const label in results) delete results[label];
   save();
   $("log").innerHTML = `<li class="log-empty">Transactions appear here, with links to the block explorer.</li>`;
   renderSteps();
