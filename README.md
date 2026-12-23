@@ -10,9 +10,9 @@ If your everyday key is phished, leaked or someday broken by a quantum computer,
 
 ## Why
 
-- **Admin keys are the weakest point in Soroban DeFi.** Most protocol hacks don't break the math; they use a stolen admin key to call `upgrade` or `set_admin`. A single ed25519 key should not be able to replace the code that holds everyone's funds.
-- **Quantum risk is real for long-lived keys.** Every ed25519 public key on the ledger is exposed today, and attackers can "harvest now, decrypt later". Protocol 30 added `ml_dsa_44/65/87_verify`, so post-quantum signatures can be checked on-chain. Without a product around them, though, nobody uses them.
-- **Pure post-quantum is too heavy for daily use.** An ML-DSA-44 signature is 2,420 bytes and costs about 1.7M CPU instructions to verify. LATTICE asks for it only when the stakes are high, so everyday payments stay as cheap as they are today.
+- **Admin keys are the weakest point in Soroban DeFi.** An attacker doesn't have to break the math: a stolen admin key is enough to call `upgrade` or `set_admin`. A single ed25519 key should not be able to replace the code that holds everyone's funds.
+- **Quantum risk is real for long-lived keys.** A `G…` address *is* an ed25519 public key, so a large enough quantum computer could work out the secret key from the address alone and forge signatures. Protocol 30 added `ml_dsa_44/65/87_verify`, so contracts can now check post-quantum signatures. The first uses are appearing (in December 2026 [MoneyGram signed a mainnet transfer](https://crossmint.com/announcement/post-quantum-signers-stellar-moneygram) with a post-quantum key through a Crossmint wallet), but a signature check alone doesn't decide *when* the strong key should be required. LATTICE is that missing policy.
+- **Pure post-quantum is too heavy for daily use.** An ML-DSA-44 signature is 2,420 bytes and costs about 1.7M CPU instructions to verify. LATTICE asks for it only when the stakes are high, so everyday payments don't carry that cost.
 
 ## Who it is for
 
@@ -20,6 +20,16 @@ If your everyday key is phished, leaked or someday broken by a quantum computer,
 2. **Treasuries and high-value wallets.** Daily spending stays easy, large transfers need the cold post-quantum key, and the hot key can pull a lockdown if something feels wrong.
 3. **Wallets and smart-account builders.** LATTICE is a drop-in signer verifier plus policy for OpenZeppelin `stellar-accounts`, so an existing OZ smart account can add it without redeploying (see the e2e test `existing_account_upgrades_to_lattice_without_redeploying`).
 4. **Everyone who wants to know their exposure.** The **Quantum Readiness Scanner** grades any Stellar address (G-account, token, protocol, smart account) on who can control it and whether a quantum or stolen-key attacker could take it.
+
+## How it compares
+
+| | What it offers | What LATTICE adds |
+|---|---|---|
+| [`soroban-ml-dsa`](https://github.com/latticework-dev/soroban-ml-dsa) (August 2026) | An earlier contract account authorized by ML-DSA alone, verified inside the contract, with detailed cost measurements | The much cheaper Protocol 30 host functions, and a policy that keeps ML-DSA for risky actions instead of every action |
+| [Crossmint wallets](https://crossmint.com/announcement/post-quantum-signers-stellar-moneygram) | Hosted smart wallets that can add post-quantum signers | An open-source verifier and policy that any OpenZeppelin smart account can install, including one that administers a protocol |
+| [Stellar's Stage 2](https://stellar.org/blog/foundation-news/stellars-quantum-preparedness-update) (planned for Q1 2027) | ML-DSA signers for classic `G…` accounts, with the option to require both signature types | Rules per call: a rolling allowance, approved functions and lockdown, for contract accounts, today |
+
+Stage 2 will not make LATTICE redundant: it protects the *keys* of classic accounts, while LATTICE limits what a stolen everyday key can *do*. We know of no other Stellar project that combines a post-quantum key with per-call rules like these, but we have not surveyed every one.
 
 ---
 
@@ -159,6 +169,7 @@ Measured cost (Rust test env, Protocol 30 budget): ML-DSA-44 verify ≈ 1.67M CP
 **Working and verified:** all five contracts, the ML-DSA-44/65/87 verifier, the guard policy, the CLI, the scanner, the web scanner and the web console. All of it was tested on testnet with real signatures, and nothing is mocked in the on-chain path.
 
 **Limitations and simplifications:**
+- **Only the account's own authorization is post-quantum.** The transaction envelope and the fee payer still use ed25519, as they do everywhere on Stellar today. Someone who breaks the fee payer's key can spend that fee payer's XLM, but cannot authorize anything for the LATTICE account. LATTICE also can't protect you from others' classical keys, such as the issuer of a token you hold.
 - **A stolen everyday key can still spend the allowance.** That is by design: at most `limit` in any window, until the owner pulls lockdown. Set the allowance to what you could afford to lose.
 - **Approvals cover a function with any arguments.** If you approve `withdraw(amount, to)`, a thief can choose `to`. Only approve functions that are harmless in the wrong hands, such as `vote`.
 - **Token approvals always need ML-DSA.** A spender can draw on an approval at any later time, even during lockdown, so the everyday key can only revoke them. Approvals you grant with ML-DSA also outlive lockdown: revoke them if a spender is compromised.
