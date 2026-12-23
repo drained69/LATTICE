@@ -70,7 +70,7 @@
               <div class="step-n">2</div>
               <div class="step-body">
                 <h3>Deploy the LATTICE account and a protocol</h3>
-                <p class="muted">Funds a testnet fee payer, deploys your account (everyday allowance: 100 XLM/day), funds it with 1,000 XLM, and deploys a protocol whose admin is your account.</p>
+                <p class="muted">Funds a testnet fee payer, deploys your account (everyday allowance: 100 XLM/day), funds it with 1,000 XLM, deploys a protocol whose admin is your account, and approves its <code>set_fee</code> for the everyday key.</p>
                 <div class="kv" id="deploy-out"></div>
                 <button class="btn" id="btn-deploy" disabled>Deploy (≈30 s)</button>
               </div>
@@ -106,7 +106,7 @@
           <article class="card">
             <div class="card-tag">Contract</div>
             <h3>lattice-guard</h3>
-            <p>A policy that decides when the post-quantum key is required. The everyday key covers routine work. Anything that hands over control needs ML-DSA, on <b>any</b> contract the account administers.</p>
+            <p>A policy that decides when the post-quantum key is required. The everyday key can spend its allowance and call functions you approved. <b>Everything else</b> needs ML-DSA, whatever the function is called.</p>
             <div class="stat"><b>1 tap</b><span>to pull lockdown: freezes the account into ML-DSA-only mode</span></div>
           </article>
           <article class="card">
@@ -121,12 +121,14 @@
           <table class="rules">
             <thead><tr><th>Action</th><th>Everyday key alone</th><th>Needs ML-DSA</th></tr></thead>
             <tbody>
-              <tr><td>Token transfer, approve or burn within the allowance (refills continuously)</td><td class="yes">✓</td><td></td></tr>
+              <tr><td>Token transfer or burn within the allowance (rolling 24 h by default)</td><td class="yes">✓</td><td></td></tr>
               <tr><td>Token movement over the allowance, or of a token without one</td><td></td><td class="pq">✓</td></tr>
               <tr><td><code>upgrade</code>, <code>set_admin</code>, ownership and role changes, <code>mint</code>, <code>clawback</code> on any contract</td><td></td><td class="pq">✓</td></tr>
               <tr><td>Managing the account: signers, rules, policies, <code>execute</code></td><td></td><td class="pq">✓</td></tr>
               <tr><td>Deploying contracts</td><td></td><td class="pq">✓</td></tr>
-              <tr><td>Strict mode: calls to contracts not on the allowlist</td><td></td><td class="pq">✓</td></tr>
+              <tr><td>A function the owner approved on a specific contract</td><td class="yes">✓</td><td></td></tr>
+              <tr><td>Token approvals (revoking is allowed)</td><td></td><td class="pq">✓</td></tr>
+              <tr><td>Any other contract call, whatever its name</td><td></td><td class="pq">✓</td></tr>
               <tr><td>Pulling the lockdown switch</td><td class="yes">✓</td><td></td></tr>
               <tr><td>Anything while in lockdown</td><td></td><td class="pq">✓</td></tr>
             </tbody>

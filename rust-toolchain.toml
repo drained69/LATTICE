@@ -1,0 +1,7 @@
+# The wasm in wasm/ is reproducible byte for byte with this compiler and
+# Stellar CLI 30.0.1. The scanner identifies contracts by their wasm hash.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32v1-none"]

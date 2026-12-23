@@ -10,12 +10,16 @@
  * - Stellar Asset Contracts: controlled by the issuer account.
  * - OpenZeppelin smart accounts: checked for a LATTICE ML-DSA signer and
  *   the LATTICE guard.
- * - Other contracts: checked for an upgrade function and an admin/owner,
- *   whose own readiness is scanned in turn.
+ * - Other contracts: checked for the ability to replace their own code (read
+ *   from the bytecode, not from function names) and an admin/owner, whose own
+ *   readiness is scanned in turn.
+ *
+ * Anything the scanner cannot read or recognise is reported as unknown and
+ * never earns a passing grade.
  */
 import { Address, Asset, contract, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { Deployments, LatticeClient } from "./client.js";
-import { ML_DSA_CONTEXT } from "./config.js";
+import { ML_DSA_CONTEXT, OUTDATED_GUARD_HASHES } from "./config.js";
 import { addr, u32 } from "./scval.js";
 
 export type Severity = "critical" | "high" | "medium" | "info" | "good";
@@ -58,8 +62,31 @@ export interface ScanReport {
   scannedAt: string;
 }
 
-const UPGRADE_FNS = ["upgrade", "update_wasm", "upgrade_contract", "set_wasm", "update_code"];
+/**
+ * Host functions that replace a contract's own code. A contract can only be
+ * upgraded by importing one of them, whatever it calls its functions.
+ */
+const CODE_REPLACING_IMPORTS = new Set([
+  "l.6", // update_current_contract_wasm
+  "l.j", // update_current_contract_executable_ref
+]);
+const ADMIN_LIKE = /admin|owner|governor|governance|manager|operator|role/;
 const ADMIN_VIEWS = ["admin", "get_admin", "owner", "get_owner", "governor"];
+
+/** Whether contract bytecode can replace itself. Throws on invalid wasm. */
+export async function canReplaceOwnCode(wasm: Uint8Array): Promise<boolean> {
+  const module = await WebAssembly.compile(new Uint8Array(wasm));
+  return WebAssembly.Module.imports(module).some((i) => CODE_REPLACING_IMPORTS.has(`${i.module}.${i.name}`));
+}
+
+/**
+ * Whether control by the scanned address needs a post-quantum signature. Only
+ * accounts can show that: a contract with no visible admin is still driven by
+ * whoever its own rules let in.
+ */
+function isSafeController(r: ScanReport | undefined): boolean {
+  return !!r && (r.kind === "lattice-account" || r.kind === "smart-account" || r.kind === "classic-account") && r.score >= 75;
+}
 
 export function grade(score: number): ScanReport["grade"] {
   return score >= 90 ? "A" : score >= 75 ? "B" : score >= 50 ? "C" : score >= 25 ? "D" : "F";
@@ -72,6 +99,7 @@ export class Scanner {
   private cache = new Map<string, ScanReport>();
   private readonly verifierHash?: string;
   private readonly guardHash?: string;
+  private readonly accountHash?: string;
 
   /**
    * `deployments` gives the audited LATTICE wasm hashes. With them, a
@@ -86,6 +114,7 @@ export class Scanner {
   ) {
     this.verifierHash = deployments?.wasmHashes.lattice_verifier;
     this.guardHash = deployments?.wasmHashes.lattice_guard;
+    this.accountHash = deployments?.wasmHashes.lattice_account;
   }
 
   async scan(address: string, depth = 0): Promise<ScanReport> {
@@ -141,6 +170,10 @@ export class Scanner {
     const active = acct.signers.filter((s) => s.weight > 0);
     const xlm = acct.balances.find((b) => b.asset_type === "native")?.balance;
     r.xlmBalance = xlm;
+    if (active.length === 0) {
+      r.findings.push({ severity: "good", title: "Locked account", detail: "No signer has any weight, so no key, classical or not, can act for this account." });
+      return this.finish(r, 95, "Locked: no key can sign", "Nothing to do. The account can never be used again, including to move its balance.");
+    }
     const masterActive = active.some((s) => s.key === address);
     r.findings.push({
       severity: "critical",
@@ -191,13 +224,14 @@ export class Scanner {
       return this.scanStellarAsset(address, depth);
     }
 
-    let fns: string[] = [];
+    let fns: string[];
+    let upgradeable: boolean;
     try {
       const wasm = await this.client.rpc.getContractWasmByContractId(address);
-      const spec = contract.Spec.fromWasm(wasm);
-      fns = spec.funcs().map((f) => f.name.toString());
+      upgradeable = await canReplaceOwnCode(wasm);
+      fns = contract.Spec.fromWasm(wasm).funcs().map((f) => f.name.toString());
     } catch {
-      /* spec unavailable */
+      return this.unknownContract(address, "Code could not be read", "The contract's code or interface could not be loaded, so nothing can be said about who controls it. Try again; if it persists, review the contract by hand.");
     }
 
     const xlmBalance = await this.xlmBalanceOf(address);
@@ -206,20 +240,30 @@ export class Scanner {
         ? this.scanSmartAccount(address, fns, xlmBalance)
         : this.scanCustomAccount(address, fns, xlmBalance);
     }
-    return this.scanProtocol(address, fns, instance, xlmBalance, depth);
+    return this.scanProtocol(address, fns, upgradeable, instance, xlmBalance, depth);
+  }
+
+  private unknownContract(address: string, title: string, detail: string, kind: Kind = "contract"): ScanReport {
+    const r = this.base(address, kind);
+    r.findings.push({ severity: "medium", title, detail });
+    return this.finish(r, 30, "Unknown: could not be verified", "Treat this contract as quantum-vulnerable until its admin and code are verified.");
   }
 
   private async scanStellarAsset(address: string, depth: number): Promise<ScanReport> {
     const r = this.base(address, "stellar-asset");
+    const native = address === this.client.nativeAssetContract();
     const admin = (await this.view(address, "admin")) as string | undefined;
     const name = (await this.view(address, "name")) as string | undefined;
     r.findings.push({ severity: "info", title: "Stellar Asset Contract", detail: `Asset ${name ?? "?"}.` });
+    if (!admin && !native) {
+      return this.unknownContract(address, "Admin could not be read", "This asset has an admin that can mint, claw back or freeze, but it could not be loaded.", "stellar-asset");
+    }
     if (!admin) {
       r.findings.push({ severity: "good", title: "Native asset", detail: "XLM has no issuer or admin key." });
       return this.finish(r, 100, "No admin key", "Nothing to do: the native asset has no admin.");
     }
     const sub = depth < 1 ? await this.scan(admin, depth + 1) : undefined;
-    const safe = (sub?.score ?? 0) >= 75;
+    const safe = isSafeController(sub);
     r.controllers.push({ role: "admin (mint, clawback, freeze)", address: admin, quantumSafe: safe, summary: sub?.verdict ?? "" });
     r.findings.push({
       severity: safe ? "good" : "critical",
@@ -244,6 +288,8 @@ export class Scanner {
     let pqRules = 0;
     let guardedRules = 0;
     let classicalOnlyRules = 0;
+    let unknownPolicyRules = 0;
+    let outdatedGuard = false;
     let locked = false;
     let unverified = false;
     // Rule IDs are never reused, so after a rule is removed they have gaps:
@@ -272,14 +318,28 @@ export class Scanner {
         }
       }
       let guarded = false;
-      for (const policy of rule.policies ?? []) {
+      const policies = rule.policies ?? [];
+      for (const policy of policies) {
+        const policyHash = await this.codeHash(policy);
+        if (policyHash && OUTDATED_GUARD_HASHES.has(policyHash)) {
+          outdatedGuard = true;
+          continue;
+        }
         if (!(await this.isLatticeGuard(policy))) continue;
         const cfg = await this.view(policy, "config", [addr(address), u32(rule.id)]);
         // The guard only helps if it treats this rule's ML-DSA signer as the
         // post-quantum one.
-        const pqVerifier = (cfg as { pq_verifier?: string } | undefined)?.pq_verifier;
+        const config = cfg as { pq_verifier?: string; limits?: object; allowed_calls?: Record<string, string[]> } | undefined;
+        const pqVerifier = config?.pq_verifier;
         if (pqVerifier && pqVerifiers.has(pqVerifier)) {
           guarded = true;
+          const tokens = Object.keys(config?.limits ?? {}).length;
+          const calls = Object.values(config?.allowed_calls ?? {}).reduce((n, fns) => n + fns.length, 0);
+          r.findings.push({
+            severity: "info",
+            title: "What the everyday key can do alone",
+            detail: `Rule ${rule.id}: move ${tokens} token(s) within an allowance and call ${calls} approved function(s). Everything else needs ML-DSA.`,
+          });
           if ((await this.view(policy, "is_locked", [addr(address)])) === true) locked = true;
         }
       }
@@ -287,11 +347,15 @@ export class Scanner {
       if (pqSigners.length) pqRules++;
       if (pqSigners.length && guarded) guardedRules++;
       if (!pqSigners.length) classicalOnlyRules++;
+      // Without policies every signer must sign. With them, the policy decides,
+      // and an unrecognised one may accept the classical signer alone.
+      const enforced = pqSigners.length > 0 && (guarded || policies.length === 0);
+      if (pqSigners.length && !enforced) unknownPolicyRules++;
       r.controllers.push({
         role: `rule ${rule.id} "${rule.name}"`,
         address,
-        quantumSafe: pqSigners.length > 0,
-        summary: `${rule.signers.length} signer(s)${pqSigners.length ? `, post-quantum: ${pqSigners.join(", ")}` : ", none post-quantum"}${guarded ? ", LATTICE guard" : ""}`,
+        quantumSafe: enforced,
+        summary: `${rule.signers.length} signer(s)${pqSigners.length ? `, post-quantum: ${pqSigners.join(", ")}` : ", none post-quantum"}${guarded ? ", LATTICE guard" : policies.length ? ", unrecognised policy" : ""}`,
       });
     }
     if (found < count) {
@@ -309,8 +373,27 @@ export class Scanner {
       r.kind = "lattice-account";
       r.findings.push({ severity: "good", title: "LATTICE guard active", detail: "Upgrades, admin changes, account management and large transfers need an ML-DSA signature." });
     }
-    if (pqRules > 0 && guardedRules === 0) {
-      r.findings.push({ severity: "medium", title: "ML-DSA signer without guard", detail: "A post-quantum key is registered but no LATTICE guard decides when it is required." });
+    if (outdatedGuard) {
+      r.findings.push({
+        severity: "high",
+        title: "Outdated LATTICE guard",
+        detail: "This guard version lets the everyday key call any function whose name is not on a fixed list, such as withdrawing a lending position. Replace the policy with the current guard, using the ML-DSA key.",
+      });
+    }
+    if (unknownPolicyRules > 0) {
+      r.findings.push({
+        severity: "high",
+        title: "ML-DSA signer may not be required",
+        detail: `${unknownPolicyRules} rule(s) have a post-quantum signer but leave the decision to a policy the scanner does not trust, which may accept the classical signer alone.`,
+      });
+    }
+    const codeVerified = !!this.accountHash && (await this.codeHash(address)) === this.accountHash;
+    if (!codeVerified) {
+      r.findings.push({
+        severity: "medium",
+        title: "Account code not verified",
+        detail: "This looks like an OpenZeppelin smart account, but its code is not the reviewed LATTICE build, so it may not follow the rules it reports, or may be upgradeable.",
+      });
     }
     if (classicalOnlyRules > 0) {
       r.findings.push({
@@ -320,15 +403,20 @@ export class Scanner {
       });
     }
     if (locked) r.findings.push({ severity: "good", title: "Lockdown engaged", detail: "Everything currently needs the ML-DSA key." });
-    const score = guardedRules > 0 && classicalOnlyRules === 0 ? 96 : pqRules > 0 && classicalOnlyRules === 0 ? 85 : pqRules > 0 ? 45 : 15;
+    const enforcedEverywhere = pqRules > 0 && classicalOnlyRules + unknownPolicyRules === 0;
+    const score = enforcedEverywhere ? (!codeVerified ? 70 : guardedRules > 0 ? 96 : 80) : pqRules > 0 ? 45 : 15;
     return this.finish(
       r,
       score,
-      score >= 90 ? "Quantum-safe LATTICE account" : score >= 75 ? "Post-quantum signer present" : "Quantum-vulnerable smart account",
+      score >= 90 ? "Quantum-safe LATTICE account" : score >= 75 ? "Post-quantum signature required" : enforcedEverywhere ? "Post-quantum rules, but unverified account code" : pqRules > 0 ? "Post-quantum signature not enforced" : "Quantum-vulnerable smart account",
       score >= 90
         ? "Keep the ML-DSA seed offline. Pull the lockdown switch if the everyday key is ever exposed."
-        : pqRules > 0 && guardedRules === 0
-          ? "Add the LATTICE guard with `add_policy`, so upgrades, admin changes and large transfers require the ML-DSA key; no redeploy needed."
+        : score >= 75
+          ? "Keep the ML-DSA seed offline."
+          : enforcedEverywhere
+          ? "The rules are right. Have the account's code reviewed: check that it uses the OpenZeppelin authorization logic and cannot be upgraded with a classical key."
+          : pqRules > 0 && guardedRules === 0
+          ? "Attach the current LATTICE guard with `add_policy` to every rule, in place of policies that may accept the classical signer alone; no redeploy needed."
           : "Add an ML-DSA signer with `add_signer` and the LATTICE guard with `add_policy`; no redeploy needed.",
     );
   }
@@ -348,6 +436,7 @@ export class Scanner {
   private async scanProtocol(
     address: string,
     fns: string[],
+    upgradeable: boolean,
     instance: xdr.ScContractInstance,
     xlmBalance: string | undefined,
     depth: number,
@@ -355,7 +444,6 @@ export class Scanner {
     const r = this.base(address, "contract");
     r.functions = fns;
     r.xlmBalance = xlmBalance;
-    const upgradeable = fns.some((f) => UPGRADE_FNS.includes(f));
     const admins = new Map<string, string>();
     for (const v of ADMIN_VIEWS) {
       if (!fns.includes(v)) continue;
@@ -366,49 +454,54 @@ export class Scanner {
     for (const e of instance.storage ?? []) {
       const key = scValToNative(e.key);
       const keyName = (Array.isArray(key) ? String(key[0]) : String(key)).toLowerCase();
-      if (!/admin|owner|governor|manager|operator/.test(keyName)) continue;
+      if (!ADMIN_LIKE.test(keyName)) continue;
       if (e.val.type === "scvAddress") admins.set(Address.fromScVal(e.val).toString(), `storage:${keyName}`);
     }
 
 
-    let worst = 100;
+    let allSafe = true;
     for (const [admin, via] of admins) {
       const sub = depth < 1 && admin !== address ? await this.scan(admin, depth + 1) : undefined;
-      const safe = (sub?.score ?? 0) >= 75;
-      worst = Math.min(worst, sub?.score ?? 20);
+      const safe = isSafeController(sub);
+      allSafe &&= safe;
+      const classical = sub?.kind === "classic-account" || sub?.kind === "smart-account";
       r.controllers.push({ role: `admin (${via})`, address: admin, quantumSafe: safe, summary: sub?.verdict ?? "not scanned" });
       r.findings.push({
         severity: safe ? "good" : "critical",
-        title: safe ? "Admin is quantum-safe" : "Admin can be taken over with a broken ed25519 key",
+        title: safe ? "Admin is quantum-safe" : classical ? "Admin can be taken over with a broken ed25519 key" : "Admin not known to be quantum-safe",
         detail: safe
-          ? `${admin.slice(0, 8)}… is a LATTICE account: admin actions need ML-DSA.`
-          : `${admin.slice(0, 8)}… is controlled by classical keys${upgradeable ? ": an attacker could upgrade this contract and drain it" : ""}.`,
+          ? `${admin.slice(0, 8)}… needs an ML-DSA signature to act as admin.`
+          : `${admin.slice(0, 8)}… ${classical ? "is controlled by classical keys" : "could not be shown to need a post-quantum signature"}${upgradeable ? ": an attacker could upgrade this contract and drain it" : ""}.`,
       });
     }
     if (upgradeable) {
-      const guarded = admins.size > 0 && worst >= 75;
+      const guarded = admins.size > 0 && allSafe;
       r.findings.unshift({
         severity: guarded ? "info" : "high",
         title: "Upgradeable code",
         detail: guarded
-          ? "The contract has an upgrade function, and its admin needs an ML-DSA signature to use it."
-          : "The contract has an upgrade function: whoever controls it can replace the code and everything it holds.",
+          ? "The contract can replace its own code, and its admin needs an ML-DSA signature."
+          : "The contract can replace its own code: whoever controls that can take everything it holds.",
       });
     } else {
-      r.findings.unshift({ severity: "good", title: "No upgrade function", detail: "The code cannot be replaced." });
+      r.findings.unshift({ severity: "good", title: "Code cannot be replaced", detail: "The bytecode does not use any of the host functions that change a contract's code." });
     }
-    if (admins.size === 0 && upgradeable) {
-      r.findings.push({ severity: "medium", title: "Admin not found", detail: "The contract is upgradeable but LATTICE could not find who controls it." });
-      worst = 40;
+    // The absence of a visible admin proves nothing if the contract can be
+    // upgraded or its interface mentions one.
+    const hiddenAdmin = admins.size === 0 && (upgradeable || fns.some((f) => ADMIN_LIKE.test(f)));
+    if (hiddenAdmin) {
+      r.findings.push({ severity: "medium", title: "Admin not found", detail: `The contract ${upgradeable ? "is upgradeable" : "has admin functions"} but the scanner could not find who controls it.` });
     }
-    const score = admins.size === 0 ? (upgradeable ? 40 : 85) : upgradeable ? (worst >= 75 ? 93 : 8) : worst >= 75 ? 95 : 35;
+    const score = admins.size === 0 ? (hiddenAdmin ? 40 : 85) : allSafe ? (upgradeable ? 93 : 95) : upgradeable ? 8 : 35;
     return this.finish(
       r,
       score,
-      score >= 90 ? "Admin protected by LATTICE" : score >= 75 ? "No classical admin found" : "Quantum-vulnerable admin",
+      score >= 90 ? "Admin needs a post-quantum signature" : score >= 75 ? "No admin found" : hiddenAdmin ? "Unknown: admin not found" : "Quantum-vulnerable admin",
       score >= 90
         ? "Keep the admin on a LATTICE account."
-        : "Transfer the admin role to a LATTICE account (for example `set_admin`), so upgrades and admin changes need ML-DSA.",
+        : score >= 75
+          ? "Nothing to change: the code is fixed and no admin was found."
+          : "Transfer the admin role to a LATTICE account (for example `set_admin`), so upgrades and admin changes need ML-DSA.",
     );
   }
 
@@ -428,8 +521,9 @@ export class Scanner {
       if (data.type === "contractData" && data.contractData.val.type === "scvContractInstance") {
         instance = data.contractData.val.instance;
       }
-    } catch {
-      instance = undefined;
+    } catch (e) {
+      // Only "not found" means there is no contract; anything else is a failed scan.
+      if ((e as { code?: number })?.code !== 404) throw new Error(`Could not read ${id}: ${(e as Error)?.message ?? "RPC error"}`);
     }
     this.instanceCache.set(id, instance);
     return instance;

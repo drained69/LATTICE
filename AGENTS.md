@@ -23,14 +23,14 @@ Web app (scanner + interactive console): `npm run web`, then open http://localho
 | Need | Version | Required for |
 |---|---|---|
 | Node.js | 22.12+ | SDK, CLI, demo, web app |
-| Rust + `wasm32v1-none` target | stable | only to rebuild the contracts / run Rust tests |
+| Rust + `wasm32v1-none` target | 1.97.0 (pinned in `rust-toolchain.toml`) | only to rebuild the contracts / run Rust tests |
 | Stellar CLI | 30.0.1 | only to rebuild the contracts (`./scripts/build.sh`) |
 
 The compiled wasm is committed in `wasm/` and the testnet contract IDs are in `deployments/testnet.json`, so you don't need Rust to run the demo or the web app.
 
 ```bash
 npm run setup            # npm ci + build in sdk/, npm ci in web/
-npm test                 # cargo test --workspace (48 tests) + SDK tests (11)
+npm test                 # cargo test --workspace (56 tests) + SDK tests (26)
 ./scripts/build.sh       # rebuild wasm/ (optional)
 npm run web:build        # type-check + production build of the web app
 ```
@@ -61,4 +61,5 @@ None are required, and no secrets are needed.
 
 - Contracts use soroban-sdk 30.0.0. The exception is `lattice-account`, which uses 28.0.0 because OpenZeppelin `stellar-accounts` 0.8.0 requires it. Contracts call each other only through the wasm ABI, so mixing versions is safe.
 - Never commit anything under `.lattice/`: it holds keys.
-- After changing a contract, run `./scripts/build.sh` and commit the updated `wasm/`.
+- After changing a contract, run `./scripts/build.sh` and commit the updated `wasm/`. Builds are reproducible with the pinned Rust version and Stellar CLI 30.0.1; other versions change the wasm hashes the scanner relies on.
+- After changing how the SDK encodes or signs, run `node sdk/scripts/auth-fixture.mjs` and commit the fixture, then run the Rust tests.

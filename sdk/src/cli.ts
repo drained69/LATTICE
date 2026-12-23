@@ -12,13 +12,14 @@ import { join } from "node:path";
 import { loadDeployments, readWasm, saveDeployments } from "./node.js";
 import {
   LatticeClient,
+  hasOutdatedGuard,
   SimulationError,
   type Deployments,
   type SignMode,
   type TxResult,
 } from "./client.js";
-import { fromKeyFile, newOwnerKeys, toKeyFile, type KeyFile, type MlDsaLevel, type OwnerKeys } from "./keys.js";
-import { addr, bytes, i128, sym, u32, u64, vec } from "./scval.js";
+import { fromHex, fromKeyFile, newOwnerKeys, toKeyFile, type KeyFile, type MlDsaLevel, type OwnerKeys } from "./keys.js";
+import { addr, bytes, i128, parseUnits, sym, u32, u64, vec } from "./scval.js";
 import { Scanner, type ScanReport } from "./scan.js";
 
 // ------------------------------------------------------------------ output
@@ -40,8 +41,8 @@ function statePath(...p: string[]): string {
 }
 
 function writeSecretFile(path: string, data: unknown): void {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
+  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
   chmodSync(path, 0o600);
 }
 
@@ -109,20 +110,40 @@ function parseArg(s: string): xdr.ScVal {
   const t = s.slice(0, i);
   const v = s.slice(i + 1);
   switch (t) {
-    case "u32": return u32(Number(v));
+    case "u32":
+      if (!/^\d+$/.test(v) || Number(v) > 0xffffffff) throw new Error(`"${v}" is not a u32`);
+      return u32(Number(v));
     case "u64": return u64(BigInt(v));
     case "i128": return i128(BigInt(v));
     case "addr": return addr(v);
     case "sym": return sym(v);
-    case "bytes": return bytes(Buffer.from(v, "hex"));
+    case "bytes": return bytes(fromHex(v));
     case "str": return xdr.ScVal.scvString(v);
-    case "bool": return xdr.ScVal.scvBool(v === "true");
+    case "bool":
+      if (v !== "true" && v !== "false") throw new Error(`"${v}" is not true or false`);
+      return xdr.ScVal.scvBool(v === "true");
     default: throw new Error(`Unknown argument type "${t}"`);
   }
 }
 
+/** Parses `C…:fn+fn,C…:fn` into approved functions per contract. */
+function parseAllowedCalls(s?: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const part of s ? s.split(",") : []) {
+    const [contractId, fns] = part.split(":");
+    if (!/^C[A-Z2-7]{55}$/.test(contractId) || !fns) throw new Error(`"${part}" should look like C…:function+function`);
+    out[contractId] = [...(out[contractId] ?? []), ...fns.split("+")];
+  }
+  return out;
+}
+
 const XLM = 10_000_000n;
-const toStroops = (xlm: string) => BigInt(Math.round(Number(xlm) * 1e7));
+const toStroops = (xlm: string) => parseUnits(xlm, 7);
+
+/** Converts an amount using the token's own decimals unless given. */
+async function tokenUnits(cl: LatticeClient, token: string, amount: string, decimals?: string): Promise<bigint> {
+  return parseUnits(amount, decimals !== undefined ? Number(decimals) : Number(await cl.view(token, "decimals")));
+}
 
 function printReport(r: ScanReport): void {
   const color = r.score >= 90 ? green : r.score >= 50 ? yellow : red;
@@ -166,6 +187,8 @@ async function attempt(label: string, fn: () => Promise<TxResult>, expectAllowed
     return r;
   } catch (e) {
     const err = e as Error;
+    // A network problem must not pass for a blocked attack.
+    if (!expectAllowed && !/LATTICE guard|Authorization rejected/.test(err.message)) throw e;
     (expectAllowed ? fail : ok)(`${label}: ${expectAllowed ? "FAILED" : "blocked"}`);
     info(err.message);
     if (expectAllowed) throw e;
@@ -208,11 +231,12 @@ program
       await cl.ensureFunded(cl.feePayer.publicKey());
       ok("funded");
       const existing = loadDeployments(cl.net.name);
-      if (existing && !o.force) {
+      if (existing && !o.force && !hasOutdatedGuard(existing)) {
         ok(`Using existing deployment in deployments/${cl.net.name}.json`);
         info(`lattice-verifier ${existing.pqVerifier}\n  lattice-guard    ${existing.guard}`);
         return;
       }
+      if (existing && hasOutdatedGuard(existing)) info("the deployed guard is an outdated version; replacing it");
       step(`Deploying LATTICE to ${cl.net.name}`);
       const d = await cl.deployInfrastructure(readWasm);
       saveDeployments(d);
@@ -230,7 +254,7 @@ program
   .option("--xlm-limit <xlm>", "XLM the everyday key may move per window", "100")
   .option("--window <seconds>", "allowance window", "86400")
   .option("--fund <xlm>", "XLM to send the new account from the fee payer", "0")
-  .option("--strict <contracts>", "comma-separated contracts the everyday key may call (strict mode)")
+  .option("--allow <calls>", "functions the everyday key may call alone, e.g. C…:vote+claim,C…:set_fee")
   .action((o) =>
     run(async () => {
       const cl = client(program.opts());
@@ -241,7 +265,7 @@ program
       const { contractId, tx } = await cl.createAccount(keys, d, {
         limits: { [xlmSac]: toStroops(o.xlmLimit) },
         windowSecs: Number(o.window),
-        classicalAllowlist: o.strict ? String(o.strict).split(",") : [],
+        allowedCalls: parseAllowedCalls(o.allow),
       });
       saveAccount(cl.net.name, o.name, contractId);
       ok(`account ${contractId}`);
@@ -302,7 +326,7 @@ program
   .argument("<amount>", "amount in whole units")
   .option("--from <account>", "account name or address", "owner")
   .option("--token <contract>", "token contract (default: native XLM)")
-  .option("--decimals <n>", "token decimals", "7")
+  .option("--decimals <n>", "token decimals (default: read from the token)")
   .addOption(signOpt())
   .action((to, amount, o) =>
     run(async () => {
@@ -310,7 +334,7 @@ program
       const d = await requireInfra(cl);
       const id = accountId(cl.net.name, o.from);
       const token = o.token ?? cl.nativeAssetContract();
-      const units = BigInt(Math.round(Number(amount) * 10 ** Number(o.decimals)));
+      const units = await tokenUnits(cl, token, amount, o.decimals);
       const r = await cl.invokeAsAccount({
         account: id, keys: loadKeys(o.from), deployments: d, contract: token, method: "transfer",
         args: [addr(id), addr(to), i128(units)], sign: o.sign as SignMode,
@@ -328,6 +352,7 @@ program
   .argument("[args...]", "u32:5 i128:100 u64:7 addr:C… sym:x bytes:hex str:x bool:true")
   .option("--from <account>", "account name or address", "owner")
   .addOption(signOpt())
+  .option("--allow-nested", "also authorize the calls this function makes on the account's behalf (they are listed first)")
   .action((contractId, fn, args: string[], o) =>
     run(async () => {
       const cl = client(program.opts());
@@ -336,27 +361,31 @@ program
       const r = await cl.invokeAsAccount({
         account: id, keys: loadKeys(o.from), deployments: d, contract: contractId, method: fn,
         args: args.map(parseArg), sign: o.sign as SignMode,
+        approveExtra: (calls) => {
+          info(`also authorizes:\n    ${calls.join("\n    ")}`);
+          if (!o.allowNested) info("run again with --allow-nested to accept these");
+          return !!o.allowNested;
+        },
       });
       ok(`${fn} succeeded${r.returnValue !== undefined ? ` → ${String(r.returnValue)}` : ""}`);
       link(r);
     }),
   );
 
-function guardCall(name: string, desc: string, method: string, defaultSign: SignMode, extra: (cl: LatticeClient, id: string, a: string[]) => xdr.ScVal[] = () => []) {
+function guardCall(name: string, desc: string, method: string, defaultSign: SignMode) {
   return program
     .command(name)
     .description(desc)
-    .argument("[args...]")
     .option("--from <account>", "account name or address", "owner")
     .addOption(new Option("--sign <who>", "which keys sign").choices(["classical", "pq", "both"]).default(defaultSign))
-    .action((args: string[], o) =>
+    .action((o) =>
       run(async () => {
         const cl = client(program.opts());
         const d = await requireInfra(cl);
         const id = accountId(cl.net.name, o.from);
         const r = await cl.invokeAsAccount({
           account: id, keys: loadKeys(o.from), deployments: d, contract: id, method: "execute",
-          args: [addr(d.guard), sym(method), vec([addr(id), ...extra(cl, id, args)])], sign: o.sign as SignMode,
+          args: [addr(d.guard), sym(method), vec([addr(id)])], sign: o.sign as SignMode,
         });
         ok(`${method} done`);
         link(r);
@@ -366,10 +395,46 @@ function guardCall(name: string, desc: string, method: string, defaultSign: Sign
 
 guardCall("lockdown", "Panic button: freeze the account into ML-DSA-only mode (any key can do this)", "lockdown", "classical");
 guardCall("unlock", "Lift lockdown (needs the ML-DSA key)", "lift_lockdown", "both");
-guardCall("limit", "Set the everyday allowance for a token: lattice limit <token|xlm> <amount> (needs ML-DSA)", "set_limit", "both", (cl, _id, a) => {
-  const token = !a[0] || a[0] === "xlm" ? cl.nativeAssetContract() : a[0];
-  return [u32(0), addr(token), i128(toStroops(a[1] ?? "0"))];
-});
+program
+  .command("limit")
+  .description("Set the everyday allowance for a token (needs ML-DSA)")
+  .argument("<token>", "token contract, or xlm")
+  .argument("<amount>", "amount per window, in whole units")
+  .option("--from <account>", "account name or address", "owner")
+  .option("--decimals <n>", "token decimals (default: read from the token)")
+  .action((tokenArg, amount, o) =>
+    run(async () => {
+      const cl = client(program.opts());
+      const d = await requireInfra(cl);
+      const id = accountId(cl.net.name, o.from);
+      const token = tokenArg === "xlm" ? cl.nativeAssetContract() : tokenArg;
+      const units = await tokenUnits(cl, token, amount, o.decimals);
+      const r = await cl.invokeAsAccount({
+        account: id, keys: loadKeys(o.from), deployments: d, contract: id, method: "execute",
+        args: [addr(d.guard), sym("set_limit"), vec([addr(id), u32(0), addr(token), i128(units)])], sign: "both",
+      });
+      ok(`everyday allowance is now ${amount}`);
+      link(r);
+    }),
+  );
+
+program
+  .command("allow")
+  .description("Choose which functions of a contract the everyday key may call alone (none = remove; needs ML-DSA)")
+  .argument("<contract>")
+  .argument("[functions...]")
+  .option("--from <account>", "account name or address", "owner")
+  .action((contractId, functions: string[], o) =>
+    run(async () => {
+      const cl = client(program.opts());
+      const d = await requireInfra(cl);
+      const r = await cl.setAllowedCalls({
+        account: accountId(cl.net.name, o.from), keys: loadKeys(o.from), deployments: d, contract: contractId, functions,
+      });
+      ok(functions.length ? `everyday key may call ${functions.join(", ")}` : "approval removed");
+      link(r);
+    }),
+  );
 
 program
   .command("scan")
@@ -391,13 +456,14 @@ program
   .action(() =>
     run(async () => {
       const cl = client(program.opts());
+      if (!cl.net.friendbotUrl) throw new Error("The demo spends its own funds, so it only runs on test networks.");
       console.log(bold(magenta("\nLATTICE: post-quantum security for Stellar")) + dim(`  (${cl.net.name})`));
 
       step("1. Fee payer and shared contracts");
       await cl.ensureFunded(cl.feePayer.publicKey());
       ok(`fee payer ${cl.feePayer.publicKey()}`);
       let d = loadDeployments(cl.net.name);
-      if (!d) {
+      if (!d || hasOutdatedGuard(d)) {
         d = await cl.deployInfrastructure(readWasm);
         saveDeployments(d);
       }
@@ -406,6 +472,8 @@ program
 
       step("2. A new owner: everyday ed25519 key + ML-DSA-44 post-quantum key");
       const keys = newOwnerKeys(44);
+      const name = `demo-${Date.now()}`;
+      info(`saved as ${saveKeys(name, keys)}`);
       info(`everyday key ${keys.classical.keypair.publicKey()}`);
       info(`ML-DSA-44 public key: 1312 bytes, stored on-chain as a 33-byte commitment`);
 
@@ -413,6 +481,7 @@ program
       const xlmSac = cl.nativeAssetContract();
       const acct = await cl.createAccount(keys, d, { limits: { [xlmSac]: 100n * XLM }, windowSecs: 86_400 });
       const id = acct.contractId;
+      saveAccount(cl.net.name, name, id);
       ok(`LATTICE account ${id}`);
       link(acct.tx);
       const fund = await fundFromFeePayer(cl, id, 1_000n * XLM);
@@ -429,6 +498,10 @@ program
         cl.invokeAsAccount({ account: id, keys, deployments: d!, contract: contractId, method, args, sign });
       const bob = Keypair.random().publicKey();
       await cl.ensureFunded(bob);
+
+      const allowed = await cl.setAllowedCalls({ account: id, keys, deployments: d, contract: protocolId, functions: ["set_fee"] });
+      ok("owner approves set_fee for the everyday key (signed with ML-DSA)");
+      link(allowed);
 
       step("5. Everyday use: one key, no friction");
       await attempt("pay 25 XLM with the everyday key", () => as(xlmSac, "transfer", [addr(id), addr(bob), i128(25n * XLM)], "classical"), true);
@@ -460,9 +533,8 @@ program
 
       d.demo = { account: id, protocol: protocolId, ranAt: new Date().toISOString() };
       saveDeployments(d);
-      saveAccount(cl.net.name, "demo", id);
-      writeSecretFile(statePath("keys", `demo-${Date.now()}.json`), toKeyFile(keys));
       console.log(`\n${green(bold("Done."))} Every step above is a real ${cl.net.name} transaction.`);
+      info(`try it yourself: lattice info ${name}`);
       info(`account  ${cl.explorerContract(id)}`);
       info(`protocol ${cl.explorerContract(protocolId)}`);
     }),

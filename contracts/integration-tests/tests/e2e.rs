@@ -13,7 +13,7 @@ use soroban_sdk::{
     token::{StellarAssetClient, TokenClient},
     xdr::{
         Hash as XdrHash, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs,
-        Limits, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
+        Limits, ReadXdr, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
         SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, VecM, WriteXdr,
     },
     Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val,
@@ -109,7 +109,7 @@ fn setup() -> World {
         limits: map![&e, (xlm.clone(), 100 * XLM)],
         window_secs: 86_400,
         sensitive_fns: soroban_sdk::vec![&e],
-        classical_allowlist: soroban_sdk::vec![&e],
+        allowed_calls: soroban_sdk::Map::new(&e),
     };
     let policies: soroban_sdk::Map<Address, Val> = map![&e, (guard.clone(), params.into_val(&e))];
     let account = e.register(
@@ -333,14 +333,36 @@ fn stolen_classical_key_cannot_upgrade_protocol() {
 }
 
 #[test]
-fn routine_admin_action_works_with_classical_key() {
+fn routine_admin_action_works_with_classical_key_once_approved() {
     let w = setup();
     let e = &w.e;
-    w.authorize(
-        invocation(&w.protocol, "set_fee", vec![scval(e, 50u32)]),
-        Sign::Classical,
+    let set_fee = || {
+        w.authorize(
+            invocation(&w.protocol, "set_fee", vec![scval(e, 50u32)]),
+            Sign::Classical,
+        );
+        protocol::Client::new(e, &w.protocol)
+            .try_set_fee(&50)
+            .is_ok()
+    };
+    assert!(!set_fee());
+
+    // The everyday key cannot approve calls for itself; the owner can.
+    let args = soroban_sdk::vec![
+        e,
+        w.account.into_val(e),
+        0u32.into_val(e),
+        w.protocol.into_val(e),
+        soroban_sdk::vec![e, Symbol::new(e, "set_fee")].into_val(e)
+    ];
+    assert!(w
+        .execute(&w.guard, "set_allowed_calls", args.clone(), Sign::Classical)
+        .is_err());
+    assert_eq!(
+        w.execute(&w.guard, "set_allowed_calls", args, Sign::Both),
+        Ok(())
     );
-    protocol::Client::new(e, &w.protocol).set_fee(&50);
+    assert!(set_fee());
     assert_eq!(protocol::Client::new(e, &w.protocol).fee_bps(), 50);
 }
 
@@ -526,7 +548,7 @@ fn existing_account_upgrades_to_lattice_without_redeploying() {
         limits: soroban_sdk::map![e, (w2.xlm.clone(), 100 * XLM)],
         window_secs: 86_400,
         sensitive_fns: soroban_sdk::vec![e],
-        classical_allowlist: soroban_sdk::vec![e],
+        allowed_calls: soroban_sdk::Map::new(e),
     };
     let pv: Val = params.into_val(e);
     w2.authorize(
@@ -543,4 +565,102 @@ fn existing_account_upgrades_to_lattice_without_redeploying() {
     assert!(w2.upgrade_protocol(&v2, Sign::Classical).is_err());
     assert_eq!(w2.upgrade_protocol(&v2, Sign::Both), Ok(()));
     assert_eq!(protocol::Client::new(e, &w2.protocol).version(), 2);
+}
+
+#[test]
+fn stockpiled_approvals_cannot_bypass_the_allowance() {
+    let w = setup();
+    let e = &w.e;
+    let sac = TokenClient::new(e, &w.xlm);
+    let thief = Address::generate(e);
+    let approve = |amount: i128, sign| {
+        w.authorize(
+            invocation(
+                &w.xlm,
+                "approve",
+                vec![
+                    scval(e, w.account.clone()),
+                    scval(e, thief.clone()),
+                    scval(e, amount),
+                    scval(e, 10_000u32),
+                ],
+            ),
+            sign,
+        );
+        sac.try_approve(&w.account, &thief, &amount, &10_000)
+            .is_ok()
+    };
+    assert!(!approve(100 * XLM, Sign::Classical));
+    assert_eq!(sac.allowance(&w.account, &thief), 0);
+    // The owner can approve, and the everyday key can revoke.
+    assert!(approve(100 * XLM, Sign::Both));
+    assert!(approve(0, Sign::Classical));
+    assert_eq!(sac.allowance(&w.account, &thief), 0);
+}
+
+/// Accounts and signatures made by the TypeScript SDK
+/// (`node sdk/scripts/auth-fixture.mjs`) must work with the real contracts.
+#[test]
+fn sdk_signatures_work_with_the_contracts() {
+    use sha2::{Digest, Sha256};
+    let fixture: std::collections::HashMap<&str, &str> = include_str!("../fixtures/sdk_auth.txt")
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .collect();
+    let xdr = |name: &str| {
+        let h = fixture[name];
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect::<Vec<u8>>()
+    };
+    let e = Env::default();
+    e.ledger().set(LedgerInfo {
+        timestamp: 1_765_000_000,
+        protocol_version: 30,
+        sequence_number: 100,
+        network_id: Sha256::digest(b"Test SDF Network ; September 2015").into(),
+        base_reserve: 10,
+        min_temp_entry_ttl: 100,
+        min_persistent_entry_ttl: 10_000,
+        max_entry_ttl: 3_110_400,
+    });
+    e.cost_estimate().budget().reset_unlimited();
+    let at = |name: &str| Address::from_str(&e, fixture[name]);
+    let val = |name: &str| {
+        let v = ScVal::from_xdr(xdr(name), Limits::none()).unwrap();
+        Val::try_from_val(&e, &v).unwrap()
+    };
+    let sign = |name: &str| {
+        let entry = SorobanAuthorizationEntry::from_xdr(xdr(name), Limits::none()).unwrap();
+        e.set_auths(&[entry]);
+    };
+
+    e.register_at(&at("pqVerifier"), pq_verifier::WASM, ());
+    e.register_at(&at("edVerifier"), ed_verifier::WASM, ());
+    e.register_at(&at("guard"), guard::WASM, ());
+    let account = at("account");
+    e.register_at(&account, account::WASM, (val("signers"), val("policies")));
+    e.register_at(&at("protocol"), protocol::WASM, (account.clone(),));
+    let protocol = protocol::Client::new(&e, &at("protocol"));
+    let v2 = e.deployer().upload_contract_wasm(PROTOCOL_V2);
+
+    sign("set_fee_unapproved_classical");
+    assert!(protocol.try_set_fee(&40).is_err());
+
+    sign("approve_set_fee_both");
+    account::Client::new(&e, &account).execute(
+        &at("guard"),
+        &Symbol::new(&e, "set_allowed_calls"),
+        &soroban_sdk::Vec::try_from_val(&e, &val("approve_set_fee_args")).unwrap(),
+    );
+    sign("set_fee_classical");
+    protocol.set_fee(&40);
+    assert_eq!(protocol.fee_bps(), 40);
+
+    sign("upgrade_classical");
+    assert!(protocol.try_upgrade(&v2).is_err());
+    sign("upgrade_pq");
+    protocol.upgrade(&v2);
+    assert_eq!(protocol.version(), 2);
 }

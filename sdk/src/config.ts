@@ -53,3 +53,12 @@ export function network(name?: string): NetworkConfig {
 
 /** FIPS 204 context string. Must match `ML_DSA_CONTEXT` in lattice-verifier. */
 export const ML_DSA_CONTEXT = new TextEncoder().encode("stellar-lattice-v1");
+
+/**
+ * Wasm hashes of LATTICE guards with known weaknesses. Version 1.0.0 let the
+ * everyday key call any function whose name was not on a fixed list (such as
+ * a lending pool's `withdraw`) and spend almost twice its allowance per window.
+ */
+export const OUTDATED_GUARD_HASHES: ReadonlySet<string> = new Set([
+  "fb2523cfcf818e6b1fff08429d804bb96ca837dc8b3c5cfde5463b5bcde42846",
+]);

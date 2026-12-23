@@ -2,7 +2,7 @@
 
 **Post-quantum security for Stellar smart accounts.** You keep signing everyday transactions with the key you already use. An ML-DSA (FIPS 204) key, checked on-chain by the Protocol 30 host functions, is required for anything that could ruin you: upgrading a contract, handing over admin rights, changing your own signers, or moving more than your daily allowance.
 
-If your everyday key is phished, leaked or someday broken by a quantum computer, the thief can spend at most your allowance. They cannot drain the account, take over the protocols it administers, or remove LATTICE.
+If your everyday key is phished, leaked or someday broken by a quantum computer, the thief can spend at most your allowance per day and call the functions you approved for that key. Everything else needs the ML-DSA key: they cannot withdraw your DeFi positions, take over the protocols you administer, or remove LATTICE.
 
 > Built for **Stellar Hacks: Full Orbit** on Protocol 30 "Bell" (soroban-sdk 30.0.0, Stellar CLI 30.0.1, JS SDK 17.x). It is live on testnet; the contract IDs and transaction hashes are listed below.
 
@@ -28,11 +28,11 @@ If your everyday key is phished, leaked or someday broken by a quantum computer,
 | Component | Path | What it does |
 |---|---|---|
 | `lattice-verifier` | `contracts/lattice-verifier` | Stateless ML-DSA verifier for OZ smart accounts. The key data is 33 bytes, `level ‖ sha256(pk)`, a commitment that fits OZ's 256-byte limit on external keys. The signature data is `pk ‖ sig`. It checks the commitment, then calls `ml_dsa_{44,65,87}_verify` with the FIPS 204 context `"stellar-lattice-v1"`. |
-| `lattice-guard` | `contracts/lattice-guard` | An OZ policy contract. It decides, per call, whether the classical signer alone is enough or the ML-DSA signer is required. It enforces a per-token allowance that refills continuously (a token bucket: `limit` per window, default 24 h), a list of 28 always-sensitive functions (`upgrade`, `migrate`, `set_admin`, `transfer_ownership`, `grant_role`, `mint`, `clawback`, …) plus custom ones, self-protection (the account's own config and the guard can never be changed classically), lockdown, and an optional strict allowlist. |
+| `lattice-guard` | `contracts/lattice-guard` | An OZ policy contract. It decides, per call, whether the classical signer alone is enough or the ML-DSA signer is required. It denies by default: the classical signer can only spend within a per-token allowance (at most `limit` in any rolling window, default 24 h) and call the (contract, function) pairs the owner approved. 39 functions that hand over control (`upgrade`, `set_admin`, `transfer_ownership`, `grant_role`, `mint`, `clawback`, …) can never be approved. It also protects itself (the account's own config and the guard can never be changed classically) and has a lockdown switch. |
 | `lattice-account` | `contracts/lattice-account` | An OpenZeppelin `stellar-accounts` 0.8 smart account (`SmartAccount` + `ExecutionEntryPoint`) used for the demo. Any OZ account works. |
 | `ed25519-verifier` | `contracts/ed25519-verifier` | The everyday-key verifier (a raw ed25519 signature over the auth digest). |
 | `demo-protocol` | `contracts/demo-protocol` | A small upgradeable protocol (`set_fee`, `upgrade`, `set_admin`) used to show admin-key protection. |
-| integration tests | `contracts/integration-tests` | 13 end-to-end tests with **real** ed25519 and ML-DSA signatures and no mocked auth. |
+| integration tests | `contracts/integration-tests` | 15 end-to-end tests with **real** ed25519 and ML-DSA signatures and no mocked auth. |
 | SDK + CLI | `sdk/` | TypeScript library (`lattice-sdk`) and the `lattice` CLI: keygen, account creation, auth signing, guarded calls, lockdown, limits and the scanner. |
 | Web app | `web/` | Quantum Readiness Scanner plus an interactive "use it, then attack it" console that runs entirely in the browser against testnet. |
 
@@ -51,8 +51,10 @@ lattice-guard.enforce:
   lockdown engaged ...................................... deny, except "lockdown" itself
   target is the account itself or the guard ............. deny   (signers, rules, policies, upgrades)
   function is sensitive (upgrade, set_admin, mint, …) .... deny
-  token transfer/approve/burn ........................... allow while it fits the refilling allowance, then deny
-  anything else ......................................... allow  (deny if strict allowlist is set)
+  token transfer/burn ................................... allow while it fits the rolling allowance, then deny
+  token approve ......................................... deny, except revoking (amount 0)
+  (contract, function) approved by the owner ............ allow
+  anything else ......................................... deny
 ```
 
 A denial reverts the whole transaction. The SDK reads the diagnostic events and tells you the reason ("needs the ML-DSA signature").
@@ -94,24 +96,25 @@ node sdk/dist/cli.js info alice
 node sdk/dist/cli.js pay <G…|C…> 25 --from alice                   # everyday key
 node sdk/dist/cli.js pay <G…|C…> 500 --from alice --sign both      # over the allowance: needs ML-DSA
 node sdk/dist/cli.js call <contract> upgrade bytes:<hash> --from alice --sign both
+node sdk/dist/cli.js allow <contract> vote claim --from alice      # let the everyday key call these alone (ML-DSA)
 node sdk/dist/cli.js lockdown --from alice                         # panic button (everyday key)
 node sdk/dist/cli.js unlock --from alice                           # ML-DSA
 node sdk/dist/cli.js limit xlm 250 --from alice                    # change the allowance (ML-DSA)
 node sdk/dist/cli.js scan <address> [--json]
 ```
 
-Other options: `create --window <seconds>` (allowance window) and `create --strict <C…,C…>` (strict allowlist). Add `--network mainnet|local` to any command.
+Other options: `create --window <seconds>` (allowance window) and `create --allow C…:vote+claim` (functions approved for the everyday key). Amounts use the token's own decimals. `call` refuses to sign if the function would also authorize other calls, such as a token transfer; it lists them, and `--allow-nested` accepts them. Add `--network mainnet|local` to any command.
 
 ### Tests
 
 ```bash
-npm test   # cargo test --workspace (48 tests) + SDK tests (11)
+npm test   # cargo test --workspace (56 tests) + SDK tests (26)
 ```
 
 - `lattice-verifier`: 10 tests, including a cross-implementation vector (the key from seed `[7;32]` gives the same key data in Rust and TypeScript) and a cost report.
-- `lattice-guard`: 25 policy unit tests, including the allowance refill and the burst-around-a-window-boundary attack.
-- `integration-tests`: 13 end-to-end tests with real signatures: everyday payments, an over-limit payment, a stolen key trying to upgrade, an attacker's own ML-DSA key, signer tampering, lockdown, limit changes, replay, and an existing account adopting LATTICE in place.
-- SDK: 11 tests (XDR map ordering, auth digest, ML-DSA vectors, key files).
+- `lattice-guard`: 31 policy unit tests, including unapproved calls under any name, and a thief who spends whenever possible for three days without ever exceeding the limit in any window.
+- `integration-tests`: 15 end-to-end tests with real signatures, including accounts and signatures made by the TypeScript SDK: everyday payments, an over-limit payment, a stolen key trying to upgrade, an attacker's own ML-DSA key, signer tampering, lockdown, limit changes, replay, and an existing account adopting LATTICE in place.
+- SDK: 26 tests (exact amounts, refusing to sign calls a dishonest RPC server adds, XDR map ordering, auth digest, ML-DSA vectors, key files, and the scanner's refusal to pass what it cannot verify).
 
 To rebuild the wasm: `./scripts/build.sh` (Stellar CLI 30.0.1, Rust with `wasm32v1-none`).
 
@@ -119,28 +122,31 @@ To rebuild the wasm: `./scripts/build.sh` (Stellar CLI 30.0.1, Rust with `wasm32
 
 ## Live on testnet
 
+Guard 2.0.0 was deployed on 2026-12-23. The [previous guard](https://stellar.expert/explorer/testnet/contract/CC3H6HZTCOYF7BT6KR6E6PSFDTKJ2PMRRJWSASIVFE2U3EKJTVZMMCBZ) is version 1.0.0, which has the weaknesses described in [SECURITY.md](SECURITY.md) (findings 7 and 8): do not use it.
+
 Shared contracts (`deployments/testnet.json`):
 
 | Contract | ID |
 |---|---|
-| lattice-verifier (ML-DSA) | [`CDDMIV4QAIZKKKLETRJG7IQEA3SLMOPXXG32MK7LQ43ADORJSHSFPRXC`](https://stellar.expert/explorer/testnet/contract/CDDMIV4QAIZKKKLETRJG7IQEA3SLMOPXXG32MK7LQ43ADORJSHSFPRXC) |
-| ed25519-verifier | [`CAZVNCJVBEFRRJOGNWIMRGDZKAECOOMY74BFRH2TU6ZSBB55SGGU45GE`](https://stellar.expert/explorer/testnet/contract/CAZVNCJVBEFRRJOGNWIMRGDZKAECOOMY74BFRH2TU6ZSBB55SGGU45GE) |
-| lattice-guard | [`CC3H6HZTCOYF7BT6KR6E6PSFDTKJ2PMRRJWSASIVFE2U3EKJTVZMMCBZ`](https://stellar.expert/explorer/testnet/contract/CC3H6HZTCOYF7BT6KR6E6PSFDTKJ2PMRRJWSASIVFE2U3EKJTVZMMCBZ) |
-| demo LATTICE account | [`CBBCCIAWHETCWEMIRSS7AUBJVETLBHJU7N6PBYVSRU3TMP4VTQ3X6NQ2`](https://stellar.expert/explorer/testnet/contract/CBBCCIAWHETCWEMIRSS7AUBJVETLBHJU7N6PBYVSRU3TMP4VTQ3X6NQ2) |
-| demo protocol (admin = demo account) | [`CDACAJOBYBOMLLXJJ4CPG5F2TL7U6U2PICOETONBXV4VRAO3DTHNYJ44`](https://stellar.expert/explorer/testnet/contract/CDACAJOBYBOMLLXJJ4CPG5F2TL7U6U2PICOETONBXV4VRAO3DTHNYJ44) |
+| lattice-verifier (ML-DSA) | [`CA6W4DSDOXAXV7GUY5DSMZBBRXWJFEXMLQJN6RHPOJOP2TMKGNYAENIQ`](https://stellar.expert/explorer/testnet/contract/CA6W4DSDOXAXV7GUY5DSMZBBRXWJFEXMLQJN6RHPOJOP2TMKGNYAENIQ) |
+| ed25519-verifier | [`CASJF6AWNI52BANCBXFQ5WCM65SA34EJJYBUDZZ4AQO5V5UWYDQB45OD`](https://stellar.expert/explorer/testnet/contract/CASJF6AWNI52BANCBXFQ5WCM65SA34EJJYBUDZZ4AQO5V5UWYDQB45OD) |
+| lattice-guard | [`CAGDDID4RQH6MT5W67YBTHHUHCYM5BLTE5IFDMVM2DKRM3NPQSSPXVL2`](https://stellar.expert/explorer/testnet/contract/CAGDDID4RQH6MT5W67YBTHHUHCYM5BLTE5IFDMVM2DKRM3NPQSSPXVL2) |
+| demo LATTICE account | [`CBUIFAUC7JSVXV7CDYEQXFOCHXTL45Y3I2ULRTPVHFWCI3WG27YIIDE3`](https://stellar.expert/explorer/testnet/contract/CBUIFAUC7JSVXV7CDYEQXFOCHXTL45Y3I2ULRTPVHFWCI3WG27YIIDE3) |
+| demo protocol (admin = demo account) | [`CAXPB35MKQFUPAILRZQDKG64Q45R7QKTFJZIMZFAWAT5DL5TEQ2WDMSR`](https://stellar.expert/explorer/testnet/contract/CAXPB35MKQFUPAILRZQDKG64Q45R7QKTFJZIMZFAWAT5DL5TEQ2WDMSR) |
 
-Transactions from the recorded demo run (2026-12-16):
+Transactions from the recorded demo run (2026-12-23):
 
 | Step | Tx |
 |---|---|
-| Deploy the LATTICE account | [`251f6cf6…`](https://stellar.expert/explorer/testnet/tx/251f6cf6c68a415305e9bfff64d7a3bfea53e9606d8618a556b45a2a0378a3ef) |
-| Deploy the demo protocol (admin = the account) | [`b5e8351c…`](https://stellar.expert/explorer/testnet/tx/b5e8351c7ac4deb6c2f601fd6f7dc570a3ca8471d2c952499205f3af282c17c3) |
-| Pay 25 XLM with the everyday key (allowed) | [`97913b9d…`](https://stellar.expert/explorer/testnet/tx/97913b9d22e908228faa3663fa6520f307912cda731a271ae9d3baf91a306ede) |
-| Change the protocol fee with the everyday key (allowed) | [`93b77eaa…`](https://stellar.expert/explorer/testnet/tx/93b77eaa7dfc048253e02fcda363ea2d81b3df6f38af2ba468413db0f60adcf9) |
-| Lockdown with the everyday key | [`ddee7eb4…`](https://stellar.expert/explorer/testnet/tx/ddee7eb47e8d0ba8e1656bb4cbd6e3760940d60319c96e32f07cc308010ee2a0) |
-| Lift lockdown, signed with ML-DSA | [`b4696a9d…`](https://stellar.expert/explorer/testnet/tx/b4696a9d3368bb7d8bd8bd267477bbfc321e0d57f77d89b0d880bdff14ac9c84) |
-| Upgrade the protocol to v2, signed with ML-DSA | [`f78c2a47…`](https://stellar.expert/explorer/testnet/tx/f78c2a47a5feccf6070715dc553aece034adf02b884c63b9d3fa65ee4967805d) |
-| Move 500 XLM, signed with ML-DSA | [`0aed57b6…`](https://stellar.expert/explorer/testnet/tx/0aed57b6d5898fa84e8aff54652f7127d1b265ee3ba5d8ec3d3def5dce199531) |
+| Deploy the LATTICE account | [`618ac9b6…`](https://stellar.expert/explorer/testnet/tx/618ac9b690739d99537cd87a669a9f6cf2367bf17e4fc6a89bc82192b895b1f7) |
+| Deploy the demo protocol (admin = the account) | [`de4e9a95…`](https://stellar.expert/explorer/testnet/tx/de4e9a956fdb248ad97f16e5ea95545e31a9ebc9846e7d5a0f4797ef95096d2c) |
+| Approve `set_fee` for the everyday key, signed with ML-DSA | [`14875644…`](https://stellar.expert/explorer/testnet/tx/14875644b578a402f77bb6869b81a2dbeed082bb01cbff5ee21d00cc0fb75197) |
+| Pay 25 XLM with the everyday key (allowed) | [`26728198…`](https://stellar.expert/explorer/testnet/tx/2672819805d6d39f6a64f7dea3b3d8cafa97cdb25c858795ef6d67e2b3ea7f4e) |
+| Change the protocol fee with the everyday key (allowed) | [`ab6d2f86…`](https://stellar.expert/explorer/testnet/tx/ab6d2f8637c0b7067c8a7f33a845ea281918e50c89e12c17801b94a06d834ac1) |
+| Lockdown with the everyday key | [`fb36cabe…`](https://stellar.expert/explorer/testnet/tx/fb36cabef4fa9aca412442638b39fc5e65c6bf4f2d766e48da2d8453d81f3d9d) |
+| Lift lockdown, signed with ML-DSA | [`cf4dc1b0…`](https://stellar.expert/explorer/testnet/tx/cf4dc1b08ea1819f7d2eb6a6f5c4b9e3821e749448265e4b37d1143b279c23c1) |
+| Upgrade the protocol to v2, signed with ML-DSA | [`54ab2197…`](https://stellar.expert/explorer/testnet/tx/54ab219758cf7e881d701623d923e3a015124396d731553b372bdc0d492385c4) |
+| Move 500 XLM, signed with ML-DSA | [`683d5b97…`](https://stellar.expert/explorer/testnet/tx/683d5b9711cb37e8437871b1b63b6c6801fd2f4be63fb22d70e024b1f73dfce7) |
 
 The blocked attacks (900 XLM drain, malicious upgrade, `set_admin`, `remove_policy`, a payment during lockdown) fail in simulation and never reach the ledger, so they have no hash. Run `npm run demo` to see them rejected, or replay them in the web console.
 
@@ -153,13 +159,16 @@ Measured cost (Rust test env, Protocol 30 budget): ML-DSA-44 verify ≈ 1.67M CP
 **Working and verified:** all five contracts, the ML-DSA-44/65/87 verifier, the guard policy, the CLI, the scanner, the web scanner and the web console. All of it was tested on testnet with real signatures, and nothing is mocked in the on-chain path.
 
 **Limitations and simplifications:**
-- **A stolen everyday key can still spend the allowance.** That is by design: at most `limit` at once, then only what refills (`limit / window` per second) until the owner pulls lockdown. Set the allowance to what you could afford to lose.
-- **Allowance accounting relies on standard token function names** (`transfer`, `approve`, `burn`, `transfer_from`, `burn_from`, SEP-41). A non-standard token whose value-moving function has another name is treated as "other contract". Use strict mode (`classical_allowlist`) or add the function to the sensitive list to cover it. Tokens without a configured limit have a limit of 0, i.e. every transfer needs ML-DSA.
+- **A stolen everyday key can still spend the allowance.** That is by design: at most `limit` in any window, until the owner pulls lockdown. Set the allowance to what you could afford to lose.
+- **Approvals cover a function with any arguments.** If you approve `withdraw(amount, to)`, a thief can choose `to`. Only approve functions that are harmless in the wrong hands, such as `vote`.
+- **Token approvals always need ML-DSA.** A spender can draw on an approval at any later time, even during lockdown, so the everyday key can only revoke them. Approvals you grant with ML-DSA also outlive lockdown: revoke them if a spender is compromised.
+- **Allowance accounting relies on standard token function names** (`transfer`, `approve`, `burn`, `transfer_from`, `burn_from`, SEP-41). A value-moving function with another name is an ordinary call, so it needs ML-DSA unless you approve it. Tokens without a configured limit have a limit of 0, i.e. every transfer needs ML-DSA.
+- **Accounts using guard 1.0.0 must switch.** That version let unknown functions through (see [SECURITY.md](SECURITY.md)). Guards cannot be upgraded in place: with the ML-DSA key, remove the old policy and add the new guard. The scanner flags the old version.
 - **The everyday key in the demo is a raw ed25519 key**, not a passkey/WebAuthn signer. LATTICE works with any OZ signer, including the OZ WebAuthn verifier, but only ed25519 is wired up and tested here.
 - **The web console keeps keys in `localStorage`.** That is fine for a testnet demo and not acceptable for real funds. A production wallet would keep the ML-DSA seed offline or in hardware.
 - **The ML-DSA key is stored as a commitment** (`sha256(pk)`), so every PQ signature also carries the 1,312–2,592-byte public key. That costs bandwidth, not security.
 - **The guard protects the rules it is installed on.** An existing account that adopts LATTICE in place must also put the guard on (or remove) any other context rule that classical signers can satisfy alone. The scanner flags such rules.
-- **Scanner scoring is heuristic.** It recognises classic accounts, Stellar Asset Contracts, OZ smart accounts and protocols with common admin views (`admin`, `owner`, `get_admin`, …). LATTICE verifiers and guards are recognised by their **wasm hash**, so a look-alike contract gets no credit. Contracts with unusual access control get a conservative score.
+- **Scanner scoring is heuristic.** It recognises classic accounts, Stellar Asset Contracts, OZ smart accounts and protocols with common admin views (`admin`, `owner`, `get_admin`, …). LATTICE verifiers and guards are recognised by their **wasm hash**, so a look-alike contract gets no credit. Upgradeability is read from the bytecode, not from function names. Anything the scanner cannot read or recognise is reported as unknown and never passes.
 - **No third-party audit.** The code was reviewed internally (see [SECURITY.md](SECURITY.md)) but has not been audited by an outside firm. Don't put mainnet funds behind it yet.
 - The web console uses the testnet friendbot, so it only works on testnet.
 

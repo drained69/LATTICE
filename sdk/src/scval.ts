@@ -102,7 +102,8 @@ export interface GuardParams {
   limits: Record<string, bigint>;
   windowSecs: number;
   sensitiveFns?: string[];
-  classicalAllowlist?: string[];
+  /** contract id -> functions the everyday key may call alone; all other calls need ML-DSA */
+  allowedCalls?: Record<string, string[]>;
 }
 
 export function guardParamsScVal(p: GuardParams): xdr.ScVal {
@@ -111,7 +112,7 @@ export function guardParamsScVal(p: GuardParams): xdr.ScVal {
     limits: sortedMap(Object.entries(p.limits).map(([t, v]) => [addr(t), i128(v)])),
     window_secs: u64(p.windowSecs),
     sensitive_fns: vec((p.sensitiveFns ?? []).map(sym)),
-    classical_allowlist: vec((p.classicalAllowlist ?? []).map(addr)),
+    allowed_calls: sortedMap(Object.entries(p.allowedCalls ?? {}).map(([c, fns]) => [addr(c), vec(fns.map(sym))])),
   });
 }
 
@@ -135,4 +136,14 @@ export function authPayloadScVal(signatures: [SignerSpec, Uint8Array][], ruleIds
     signers: sortedMap(signatures.map(([s, sig]) => [signerScVal(s), bytes(sig)])),
     context_rule_ids: vec(ruleIds.map(u32)),
   });
+}
+
+/** Converts a decimal string such as "1.5" to a token's smallest units, exactly. */
+export function parseUnits(amount: string, decimals: number): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 38) throw new Error(`Invalid token decimals: ${decimals}`);
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(amount.trim());
+  if (!m) throw new Error(`"${amount}" is not an amount`);
+  const fraction = (m[2] ?? "").replace(/0+$/, "");
+  if (fraction.length > decimals) throw new Error(`"${amount}" has more than ${decimals} decimal places`);
+  return BigInt(m[1] + fraction.padEnd(decimals, "0"));
 }

@@ -48,7 +48,7 @@ fn setup() -> T {
         limits: map![&e, (usdc.clone(), 100_0000000i128)],
         window_secs: 86_400,
         sensitive_fns: vec![&e],
-        classical_allowlist: vec![&e],
+        allowed_calls: map![&e],
     };
     guard.install(&params, &rule, &account);
     T {
@@ -190,31 +190,55 @@ fn allowance_refills_fully_after_window() {
 }
 
 #[test]
-fn allowance_refills_gradually() {
+fn allowance_returns_as_payments_age() {
     let t = setup();
-    assert_eq!(
-        t.enforce(&transfer(&t, &t.usdc, 100_0000000), t.classical_only()),
-        Ok(())
-    );
-    // A quarter of the window later, a quarter of the limit is back.
-    t.e.ledger().set_timestamp(1_000_000 + 86_400 / 4);
-    assert_eq!(t.guard.remaining(&t.account, &RULE_ID, &t.usdc), 25_0000000);
-    assert_eq!(
-        t.enforce(&transfer(&t, &t.usdc, 25_0000001), t.classical_only()),
-        Err(GuardError::PqSignatureRequired)
-    );
-    assert_eq!(
-        t.enforce(&transfer(&t, &t.usdc, 25_0000000), t.classical_only()),
-        Ok(())
-    );
-    assert_eq!(t.guard.remaining(&t.account, &RULE_ID, &t.usdc), 0);
+    let pay = |amount| t.enforce(&transfer(&t, &t.usdc, amount), t.classical_only());
+    assert_eq!(pay(60_0000000), Ok(()));
+    t.e.ledger().set_timestamp(1_000_000 + 43_200);
+    assert_eq!(pay(40_0000000), Ok(()));
+    // The first payment is a full window old; the second is not.
+    t.e.ledger().set_timestamp(1_000_000 + 86_400);
+    assert_eq!(t.guard.remaining(&t.account, &RULE_ID, &t.usdc), 60_0000000);
+    assert_eq!(pay(60_0000001), Err(GuardError::PqSignatureRequired));
+    assert_eq!(pay(60_0000000), Ok(()));
+}
+
+#[test]
+fn never_more_than_the_limit_in_any_window() {
+    // A thief takes whatever is available, as often as possible, for three
+    // days. Check every window that starts at a payment.
+    let t = setup();
+    let mut paid: std::vec::Vec<(u64, i128)> = std::vec::Vec::new();
+    let mut now = 1_000_000u64;
+    let mut step = 0u64;
+    while now < 1_000_000 + 3 * 86_400 {
+        t.e.ledger().set_timestamp(now);
+        let left = t.guard.remaining(&t.account, &RULE_ID, &t.usdc);
+        // Vary the amounts so that payments share and span groups.
+        let amount = left.min(1_0000000 + (step as i128 % 7) * 3_0000000);
+        if amount > 0 {
+            assert_eq!(
+                t.enforce(&transfer(&t, &t.usdc, amount), t.classical_only()),
+                Ok(())
+            );
+            paid.push((now, amount));
+        }
+        step += 1;
+        now += 600 + (step % 5) * 421;
+    }
+    assert!(paid.len() > 20);
+    for (start, _) in &paid {
+        let sum: i128 = paid
+            .iter()
+            .filter(|(at, _)| at >= start && *at < start + 86_400)
+            .map(|(_, a)| a)
+            .sum();
+        assert!(sum <= 100_0000000, "{sum} in the window from {start}");
+    }
 }
 
 #[test]
 fn no_double_spend_around_a_window_boundary() {
-    // With a fixed window, a thief could spend the allowance just before the
-    // window ends and again just after. The bucket refills continuously, so
-    // a second full allowance is never available a moment later.
     let t = setup();
     t.e.ledger().set_timestamp(1_000_000 + 86_400 - 1);
     assert_eq!(
@@ -222,21 +246,37 @@ fn no_double_spend_around_a_window_boundary() {
         Ok(())
     );
     t.e.ledger().set_timestamp(1_000_000 + 86_400 + 1);
-    assert!(t.guard.remaining(&t.account, &RULE_ID, &t.usdc) < 1_0000000);
-    assert_eq!(
-        t.enforce(&transfer(&t, &t.usdc, 50_0000000), t.classical_only()),
-        Err(GuardError::PqSignatureRequired)
-    );
+    assert_eq!(t.guard.remaining(&t.account, &RULE_ID, &t.usdc), 0);
 }
 
 #[test]
-fn lowering_the_limit_caps_the_bucket() {
+fn spending_history_stays_small() {
+    let t = setup();
+    for i in 0..400u64 {
+        t.e.ledger().set_timestamp(1_000_000 + i * 600);
+        assert_eq!(
+            t.enforce(&transfer(&t, &t.usdc, 1), t.classical_only()),
+            Ok(())
+        );
+    }
+    let stored: Vec<Spend> = t.e.as_contract(&t.guard.address, || {
+        t.e.storage()
+            .persistent()
+            .get(&DataKey::Spends(t.account.clone(), RULE_ID, t.usdc.clone()))
+            .unwrap()
+    });
+    assert!(stored.len() as u64 <= SPEND_SLOTS + 2, "{}", stored.len());
+}
+
+#[test]
+fn lowering_the_limit_counts_past_spending() {
     let t = setup();
     assert_eq!(
         t.enforce(&transfer(&t, &t.usdc, 10_0000000), t.classical_only()),
         Ok(())
     );
-    t.guard.set_limit(&t.account, &RULE_ID, &t.usdc, &5_0000000);
+    t.guard
+        .set_limit(&t.account, &RULE_ID, &t.usdc, &15_0000000);
     assert_eq!(t.guard.remaining(&t.account, &RULE_ID, &t.usdc), 5_0000000);
     assert_eq!(
         t.enforce(&transfer(&t, &t.usdc, 5_0000001), t.classical_only()),
@@ -255,34 +295,48 @@ fn token_without_allowance_needs_pq() {
 }
 
 #[test]
-fn approve_and_burn_count_against_allowance() {
+fn burn_counts_against_allowance() {
     let t = setup();
-    let spender = Address::generate(&t.e);
-    let approve = call(
-        &t.e,
-        &t.usdc,
-        "approve",
-        vec![
+    let burn = |amount: i128| {
+        let args = vec![&t.e, t.account.into_val(&t.e), amount.into_val(&t.e)];
+        t.enforce(&call(&t.e, &t.usdc, "burn", args), t.classical_only())
+    };
+    assert_eq!(burn(70_0000000), Ok(()));
+    assert_eq!(burn(40_0000000), Err(GuardError::PqSignatureRequired));
+}
+
+#[test]
+fn approvals_need_pq_but_revoking_does_not() {
+    let t = setup();
+    let approve = |amount: i128| {
+        call(
             &t.e,
-            t.account.into_val(&t.e),
-            spender.into_val(&t.e),
-            70_0000000i128.into_val(&t.e),
-            1000u32.into_val(&t.e),
-        ],
-    );
-    assert_eq!(t.enforce(&approve, t.classical_only()), Ok(()));
-    let burn = call(
-        &t.e,
-        &t.usdc,
-        "burn",
-        vec![
-            &t.e,
-            t.account.into_val(&t.e),
-            40_0000000i128.into_val(&t.e),
-        ],
-    );
+            &t.usdc,
+            "approve",
+            vec![
+                &t.e,
+                t.account.into_val(&t.e),
+                Address::generate(&t.e).into_val(&t.e),
+                amount.into_val(&t.e),
+                1000u32.into_val(&t.e),
+            ],
+        )
+    };
     assert_eq!(
-        t.enforce(&burn, t.classical_only()),
+        t.enforce(&approve(1), t.classical_only()),
+        Err(GuardError::PqSignatureRequired)
+    );
+    assert_eq!(t.enforce(&approve(1), t.with_pq()), Ok(()));
+    assert_eq!(t.enforce(&approve(0), t.classical_only()), Ok(()));
+}
+
+#[test]
+fn zero_amount_on_an_unlisted_contract_needs_pq() {
+    // For example an NFT whose `transfer(from, to, id)` moves token 0.
+    let t = setup();
+    let nft = Address::generate(&t.e);
+    assert_eq!(
+        t.enforce(&transfer(&t, &nft, 0), t.classical_only()),
         Err(GuardError::PqSignatureRequired)
     );
 }
@@ -338,7 +392,9 @@ fn custom_sensitive_function_needs_pq() {
     let t = setup();
     let protocol = Address::generate(&t.e);
     let ctx = call(&t.e, &protocol, "set_fee", vec![&t.e]);
+    allow(&t, &protocol, &["set_fee"]);
     assert_eq!(t.enforce(&ctx, t.classical_only()), Ok(()));
+    // The owner's sensitive list wins over an earlier approval.
     t.guard.set_sensitive(
         &t.account,
         &RULE_ID,
@@ -350,12 +406,116 @@ fn custom_sensitive_function_needs_pq() {
     );
 }
 
+fn allow(t: &T, contract: &Address, fns: &[&str]) {
+    let mut v = Vec::new(&t.e);
+    for f in fns {
+        v.push_back(Symbol::new(&t.e, f));
+    }
+    t.guard
+        .set_allowed_calls(&t.account, &RULE_ID, contract, &v);
+}
+
 #[test]
-fn ordinary_contract_calls_are_classical() {
+fn unapproved_calls_need_pq_whatever_their_name() {
     let t = setup();
     let app = Address::generate(&t.e);
-    let ctx = call(&t.e, &app, "vote", vec![&t.e, 1u32.into_val(&t.e)]);
-    assert_eq!(t.enforce(&ctx, t.classical_only()), Ok(()));
+    let thief = Address::generate(&t.e);
+    for f in [
+        "withdraw",
+        "redeem",
+        "remove_liquidity",
+        "submit",
+        "claim",
+        "withdraw_fees",
+        "set_oracle",
+        "set_fee",
+        "update_wasm",
+        "upgrade_contract",
+        "transfer_admin",
+        "a_name_nobody_thought_of",
+    ] {
+        let ctx = call(
+            &t.e,
+            &app,
+            f,
+            vec![
+                &t.e,
+                t.account.into_val(&t.e),
+                1_000_000_0000000i128.into_val(&t.e),
+                thief.into_val(&t.e),
+            ],
+        );
+        assert_eq!(
+            t.enforce(&ctx, t.classical_only()),
+            Err(GuardError::PqSignatureRequired),
+            "{f}"
+        );
+        assert_eq!(t.enforce(&ctx, t.with_pq()), Ok(()), "{f}");
+    }
+}
+
+#[test]
+fn approval_covers_one_function_on_one_contract() {
+    let t = setup();
+    let dao = Address::generate(&t.e);
+    let other = Address::generate(&t.e);
+    allow(&t, &dao, &["vote"]);
+    let check = |c: &Address, f| t.enforce(&call(&t.e, c, f, vec![&t.e]), t.classical_only());
+    assert_eq!(check(&dao, "vote"), Ok(()));
+    assert_eq!(
+        check(&dao, "withdraw"),
+        Err(GuardError::PqSignatureRequired)
+    );
+    assert_eq!(check(&other, "vote"), Err(GuardError::PqSignatureRequired));
+
+    // An empty list takes the approval back.
+    allow(&t, &dao, &[]);
+    assert_eq!(check(&dao, "vote"), Err(GuardError::PqSignatureRequired));
+
+    // Lockdown overrides approvals.
+    allow(&t, &dao, &["vote"]);
+    t.guard.lockdown(&t.account);
+    assert_eq!(check(&dao, "vote"), Err(GuardError::PqSignatureRequired));
+}
+
+#[test]
+fn sensitive_functions_cannot_be_approved() {
+    let t = setup();
+    let app = Address::generate(&t.e);
+    for f in crate::DEFAULT_SENSITIVE {
+        assert_eq!(
+            t.guard.try_set_allowed_calls(
+                &t.account,
+                &RULE_ID,
+                &app,
+                &vec![&t.e, Symbol::new(&t.e, f)]
+            ),
+            Err(Ok(GuardError::SensitiveFunction.into())),
+            "{f}"
+        );
+    }
+    let mut params = t.guard.config(&t.account, &RULE_ID).unwrap();
+    params
+        .allowed_calls
+        .set(app, vec![&t.e, Symbol::new(&t.e, "upgrade")]);
+    assert_eq!(
+        t.guard.try_install(&params, &t.rule, &t.account),
+        Err(Ok(GuardError::SensitiveFunction.into()))
+    );
+}
+
+#[test]
+fn approvals_do_not_reach_the_account_or_guard() {
+    let t = setup();
+    allow(&t, &t.account, &["execute"]);
+    allow(&t, &t.guard.address, &["set_limit"]);
+    for (c, f) in [(&t.account, "execute"), (&t.guard.address, "set_limit")] {
+        assert_eq!(
+            t.enforce(&call(&t.e, c, f, vec![&t.e]), t.classical_only()),
+            Err(GuardError::PqSignatureRequired),
+            "{f}"
+        );
+    }
 }
 
 #[test]
@@ -506,11 +666,21 @@ fn signer_with_other_verifier_is_not_pq() {
 #[test]
 fn uninstall_clears_state() {
     let t = setup();
+    let params = t.guard.config(&t.account, &RULE_ID).unwrap();
+    assert_eq!(
+        t.enforce(&transfer(&t, &t.usdc, 100_0000000), t.classical_only()),
+        Ok(())
+    );
     t.guard.uninstall(&t.rule, &t.account);
     assert!(t.guard.config(&t.account, &RULE_ID).is_none());
     assert_eq!(
         t.enforce(&transfer(&t, &t.usdc, 1), t.classical_only()),
         Err(GuardError::NotInstalled)
+    );
+    t.guard.install(&params, &t.rule, &t.account);
+    assert_eq!(
+        t.guard.remaining(&t.account, &RULE_ID, &t.usdc),
+        100_0000000
     );
 }
 
@@ -540,33 +710,4 @@ fn enforce_requires_account_auth() {
         .guard
         .try_enforce(&ctx, &t.classical_only(), &t.rule, &t.account);
     assert!(res.is_err());
-}
-
-#[test]
-fn strict_mode_limits_classical_to_allowlisted_contracts() {
-    let t = setup();
-    let dex = Address::generate(&t.e);
-    let lending = Address::generate(&t.e);
-    t.guard
-        .set_allowlist(&t.account, &RULE_ID, &vec![&t.e, dex.clone()]);
-    assert_eq!(
-        t.enforce(&call(&t.e, &dex, "swap", vec![&t.e]), t.classical_only()),
-        Ok(())
-    );
-    assert_eq!(
-        t.enforce(
-            &call(&t.e, &lending, "submit", vec![&t.e]),
-            t.classical_only()
-        ),
-        Err(GuardError::PqSignatureRequired)
-    );
-    assert_eq!(
-        t.enforce(&call(&t.e, &lending, "submit", vec![&t.e]), t.with_pq()),
-        Ok(())
-    );
-    // Tokens with an allowance still work in strict mode.
-    assert_eq!(
-        t.enforce(&transfer(&t, &t.usdc, 1), t.classical_only()),
-        Ok(())
-    );
 }

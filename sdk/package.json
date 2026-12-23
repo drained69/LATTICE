@@ -35,5 +35,8 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "~5.9.0"
+  },
+  "overrides": {
+    "axios": "^1.23.0"
   }
 }

@@ -7,6 +7,7 @@ import {
   bytes,
   fromHex,
   fromKeyFile,
+  hasOutdatedGuard,
   i128,
   newOwnerKeys,
   sym,
@@ -130,7 +131,7 @@ interface State {
   account?: string;
   protocol?: string;
 }
-const STORE = "lattice-demo-v1";
+const STORE = "lattice-demo-v2";
 let state: State = JSON.parse(localStorage.getItem(STORE) ?? "{}");
 const save = () => localStorage.setItem(STORE, JSON.stringify(state));
 
@@ -194,6 +195,10 @@ $("btn-keys").addEventListener("click", () => {
 
 $("btn-deploy").addEventListener("click", async () => {
   if (!owner) return;
+  if (hasOutdatedGuard(D)) {
+    log("fail", "Deploying is paused", "The LATTICE guard on testnet is an outdated version and has to be redeployed first (lattice init).");
+    return;
+  }
   const btn = $<HTMLButtonElement>("btn-deploy");
   btn.disabled = true;
   const cl = client();
@@ -208,15 +213,21 @@ $("btn-deploy").addEventListener("click", async () => {
       state.account = contractId;
       save();
       log("ok", "LATTICE account deployed", contractId, tx);
+    }
+    // Checked separately, so that a retry after a failure still funds it.
+    if ((await cl.view(cl.nativeAssetContract(), "balance", [addr(state.account!)])) === 0n) {
       btn.textContent = "Funding account…";
-      const fund = await transferFromFeePayer(cl, contractId, 1_000n * XLM);
+      const fund = await transferFromFeePayer(cl, state.account!, 1_000n * XLM);
       log("ok", "Account funded with 1,000 XLM", undefined, fund);
     }
     btn.textContent = "Deploying protocol…";
     const proto = await cl.deployContract(D.wasmHashes.demo_protocol, [addr(state.account!)]);
+    log("ok", "Protocol deployed with your LATTICE account as admin", proto.contractId, proto.tx);
+    btn.textContent = "Approving set_fee…";
+    const allowed = await cl.setAllowedCalls({ account: state.account!, keys: owner, deployments: D, contract: proto.contractId, functions: ["set_fee"] });
     state.protocol = proto.contractId;
     save();
-    log("ok", "Protocol deployed with your LATTICE account as admin", proto.contractId, proto.tx);
+    log("ok", "set_fee approved for the everyday key", "signed with the ML-DSA key", allowed);
   } catch (e) {
     log("fail", "Deployment failed", (e as Error).message);
   } finally {

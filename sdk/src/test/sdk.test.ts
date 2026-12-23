@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Address, Keypair, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Keypair, SorobanDataBuilder, xdr } from "@stellar/stellar-sdk";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   ClassicalKey,
@@ -17,6 +17,9 @@ import {
   fromKeyFile,
   toKeyFile,
   newOwnerKeys,
+  parseUnits,
+  u32,
+  LatticeClient,
 } from "../index.js";
 import { scValToNative } from "@stellar/stellar-sdk";
 
@@ -77,8 +80,10 @@ test("AuthPayload encodes as a sorted map with sorted signers", () => {
 test("guard params use the contract's field names", () => {
   const v = guardParamsScVal({ pqVerifier: C1, limits: { [C2]: 5n, [C1]: 7n }, windowSecs: 3600 });
   const native = scValToNative(v);
-  assert.deepEqual(Object.keys(native).sort(), ["classical_allowlist", "limits", "pq_verifier", "sensitive_fns", "window_secs"]);
+  assert.deepEqual(Object.keys(native).sort(), ["allowed_calls", "limits", "pq_verifier", "sensitive_fns", "window_secs"]);
   assert.equal(native.window_secs, 3600n);
+  const v2 = guardParamsScVal({ pqVerifier: C1, limits: {}, windowSecs: 3600, allowedCalls: { [C2]: ["vote", "claim"] } });
+  assert.deepEqual(scValToNative(v2).allowed_calls, { [C2]: ["vote", "claim"] });
 });
 
 test("i128 encodes negatives and large values", () => {
@@ -109,4 +114,51 @@ test("countInvocations counts the whole tree", () => {
     });
   const root = new xdr.SorobanAuthorizedInvocation({ function: leaf("a").function, subInvocations: [leaf("b"), leaf("c")] });
   assert.equal(countInvocations(root), 3);
+});
+
+test("amounts convert exactly or not at all", () => {
+  assert.equal(parseUnits("1.5", 7), 15_000_000n);
+  assert.equal(parseUnits("123456789012.1234567", 7), 1234567890121234567n);
+  assert.equal(parseUnits("1.1", 18), 1_100_000_000_000_000_000n);
+  assert.equal(parseUnits("2.50", 1), 25n);
+  for (const bad of ["", "abc", "-1", "1e3", "0.00000001", "1.", "Infinity"]) assert.throws(() => parseUnits(bad, 7), bad);
+});
+
+test("a dishonest RPC server cannot choose what the owner signs", async () => {
+  const cl = new LatticeClient({ feePayer: Keypair.random() });
+  const keys = newOwnerKeys(44);
+  const call = (functionName: string, subInvocations: xdr.SorobanAuthorizedInvocation[] = []) =>
+    new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({ contractAddress: new Address(C2).toScAddress(), functionName, args: [u32(5)] }),
+      ),
+      subInvocations,
+    });
+  // Runs set_fee against a server that asks for `root` to be signed, and
+  // reports whether a signature left the client.
+  const signs = async (root: xdr.SorobanAuthorizedInvocation, approveExtra?: (c: string[]) => boolean) => {
+    let sims = 0;
+    const entry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({ address: new Address(C1).toScAddress(), nonce: 1n, signatureExpirationLedger: 0, signature: xdr.ScVal.scvVoid() }),
+      ),
+      rootInvocation: root,
+    });
+    Object.assign(cl.rpc, {
+      getAccount: async () => new Account(cl.feePayer.publicKey(), "1"),
+      simulateTransaction: async () => {
+        if (sims++) return { _parsed: true, latestLedger: 1, events: [], error: "stop here" };
+        return { _parsed: true, latestLedger: 1, transactionData: new SorobanDataBuilder(), minResourceFee: "1", events: [], result: { auth: [entry], retval: xdr.ScVal.scvVoid() } };
+      },
+    });
+    const deployments = { network: "testnet", wasmHashes: {}, pqVerifier: C1, edVerifier: C1, guard: C1 };
+    await assert.rejects(cl.invokeAsAccount({ account: C1, keys, deployments, contract: C2, method: "set_fee", args: [u32(5)], sign: "both", approveExtra }));
+    return sims > 1;
+  };
+  assert.equal(await signs(call("set_fee")), true);
+  assert.equal(await signs(call("set_admin")), false);
+  assert.equal(await signs(call("set_fee", [call("transfer")])), false);
+  let seen: string[] = [];
+  assert.equal(await signs(call("set_fee", [call("transfer")]), (c) => ((seen = c), true)), true);
+  assert.deepEqual(seen, [`${C2}.transfer(5)`]);
 });

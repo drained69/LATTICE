@@ -20,7 +20,7 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { randomBytes } from "@noble/hashes/utils.js";
-import { network as resolveNetwork, type NetworkConfig } from "./config.js";
+import { OUTDATED_GUARD_HASHES, network as resolveNetwork, type NetworkConfig } from "./config.js";
 import { fromHex, toHex, type OwnerKeys } from "./keys.js";
 import {
   addr,
@@ -28,6 +28,8 @@ import {
   authPayloadScVal,
   guardParamsScVal,
   signerScVal,
+  sym,
+  u32,
   vec,
   type GuardParams,
   type SignerSpec,
@@ -43,6 +45,11 @@ export interface Deployments {
   guard: string;
   /** Optional demo objects, filled in by `lattice demo`. */
   demo?: Record<string, string>;
+}
+
+/** Whether a deployment uses a guard version with known weaknesses. */
+export function hasOutdatedGuard(d: Pick<Deployments, "wasmHashes">): boolean {
+  return OUTDATED_GUARD_HASHES.has(d.wasmHashes.lattice_guard);
 }
 
 export interface TxResult {
@@ -66,6 +73,52 @@ export type WasmName = (typeof WASM_NAMES)[number];
 export function countInvocations(inv: xdr.SorobanAuthorizedInvocation): number {
   return 1 + inv.subInvocations.reduce((n: number, s: xdr.SorobanAuthorizedInvocation) => n + countInvocations(s), 0);
 }
+
+/** Readable form of one authorized call, for confirmation prompts. */
+function describeCall(fn: xdr.SorobanAuthorizedFunction): string {
+  if (fn.type !== "sorobanAuthorizedFunctionTypeContractFn") return "deploy a contract";
+  const c = fn.contractFn;
+  const args = c.args.map((a) => {
+    try {
+      return JSON.stringify(scValToNative(a), (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+    } catch {
+      return a.toXDR("base64");
+    }
+  });
+  return `${Address.fromScAddress(c.contractAddress)}.${c.functionName}(${args.join(", ")})`;
+}
+
+/**
+ * Every call an auth entry would authorize apart from the requested one. The
+ * entry comes from the RPC server, which must not be able to choose what the
+ * owner's keys sign.
+ */
+export function unrequestedCalls(
+  root: xdr.SorobanAuthorizedInvocation,
+  requested: { contract: string; method: string; args: xdr.ScVal[] },
+): string[] {
+  const out: string[] = [];
+  const fn = root.function;
+  const want = new xdr.InvokeContractArgs({
+    contractAddress: Address.fromString(requested.contract).toScAddress(),
+    functionName: requested.method,
+    args: requested.args,
+  });
+  const isRequested =
+    fn.type === "sorobanAuthorizedFunctionTypeContractFn" && fn.contractFn.toXDR("base64") === want.toXDR("base64");
+  if (!isRequested) out.push(describeCall(fn));
+  const walk = (inv: xdr.SorobanAuthorizedInvocation) => {
+    for (const sub of inv.subInvocations) {
+      out.push(describeCall(sub.function));
+      walk(sub);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** Function names the guard treats as token movements, governed by allowances. */
+const TOKEN_FNS = ["transfer", "transfer_from", "approve", "burn", "burn_from"];
 
 /** The address credentials of an entry, for both credential versions. */
 function addressCreds(entry: xdr.SorobanAuthorizationEntry): xdr.SorobanAddressCredentials | undefined {
@@ -248,16 +301,28 @@ export class LatticeClient {
     d: Deployments,
     guard: Omit<GuardParams, "pqVerifier">,
   ): Promise<{ contractId: string; tx: TxResult }> {
+    if (hasOutdatedGuard(d)) {
+      throw new Error(`The LATTICE guard deployed on ${d.network} is an outdated version. Redeploy it first: lattice init --force`);
+    }
+    return this.deployContract(d.wasmHashes.lattice_account, this.accountArgs(keys, d, guard));
+  }
+
+  /** Constructor arguments of a LATTICE account: its signers and policies. */
+  accountArgs(keys: OwnerKeys, d: Deployments, guard: Omit<GuardParams, "pqVerifier">): xdr.ScVal[] {
     const { classical, pq } = this.signersFor(keys, d);
     const params = guardParamsScVal({ ...guard, pqVerifier: d.pqVerifier });
     const policies = xdr.ScVal.scvMap([new xdr.ScMapEntry({ key: addr(d.guard), val: params })]);
-    return this.deployContract(d.wasmHashes.lattice_account, [vec([signerScVal(classical), signerScVal(pq)]), policies]);
+    return [vec([signerScVal(classical), signerScVal(pq)]), policies];
   }
 
   /**
    * Calls `contract.method(args)` with the LATTICE account authorizing it.
    * `sign` picks which owner keys sign; the guard decides whether that is
    * enough.
+   *
+   * The RPC server reports which calls need the account's authorization.
+   * Anything beyond the requested call itself (such as a token transfer made
+   * by the called contract) is only signed if `approveExtra` accepts it.
    */
   async invokeAsAccount(p: {
     account: string;
@@ -267,6 +332,7 @@ export class LatticeClient {
     method: string;
     args: xdr.ScVal[];
     sign: SignMode;
+    approveExtra?: (calls: string[]) => boolean | Promise<boolean>;
   }): Promise<TxResult> {
     const op = Operation.invokeContractFunction({ contract: p.contract, function: p.method, args: p.args });
     const draft = (await this.builder()).addOperation(op).build();
@@ -285,6 +351,10 @@ export class LatticeClient {
       }
       const who = Address.fromScAddress(creds.address).toString();
       if (who === p.account) {
+        const extra = unrequestedCalls(entry.rootInvocation, p);
+        if (extra.length && !(await p.approveExtra?.(extra))) {
+          throw new Error(`Not signed: besides ${p.method}, this would also authorize:\n  ${extra.join("\n  ")}`);
+        }
         signed.push(this.signAccountEntry(entry, validUntil, p.account, p.keys, signers, p.sign));
       } else if (who === this.feePayer.publicKey()) {
         signed.push(await authorizeEntry(entry, this.feePayer, validUntil, this.net.passphrase));
@@ -301,6 +371,31 @@ export class LatticeClient {
     const enforced = await this.rpc.simulateTransaction(withAuth, undefined, "enforce");
     if (!rpc.Api.isSimulationSuccess(enforced)) throw simulationError(enforced, p.deployments);
     return this.submit(withAuth, { simulated: enforced });
+  }
+
+  /**
+   * Sets which functions of `contract` the everyday key may call alone (an
+   * empty list removes the approval). Signed with the ML-DSA key.
+   */
+  async setAllowedCalls(p: {
+    account: string;
+    keys: OwnerKeys;
+    deployments: Deployments;
+    contract: string;
+    functions: string[];
+  }): Promise<TxResult> {
+    const token = p.functions.find((f) => TOKEN_FNS.includes(f));
+    if (token) throw new Error(`"${token}" cannot be approved: the everyday key moves tokens within their allowance (see set_limit).`);
+    const args = vec([addr(p.account), u32(0), addr(p.contract), vec(p.functions.map(sym))]);
+    return this.invokeAsAccount({
+      account: p.account,
+      keys: p.keys,
+      deployments: p.deployments,
+      contract: p.account,
+      method: "execute",
+      args: [addr(p.deployments.guard), sym("set_allowed_calls"), args],
+      sign: "both",
+    });
   }
 
   /** Fills an account auth entry with an OpenZeppelin `AuthPayload`. */
@@ -366,8 +461,9 @@ const GUARD_ERRORS: Record<number, string> = {
   4: "The rule has no ML-DSA signer, so the guard cannot be installed.",
   5: "Allowance amounts must not be negative.",
   6: "The allowance window must be between 1 hour and 30 days.",
-  7: "Too many allowances, allowlisted contracts or sensitive functions.",
+  7: "Too many allowances, approved functions or sensitive functions.",
   8: "The token amount in the call is unreadable or negative.",
+  9: "Functions that hand over control (upgrade, set_admin, mint, …) always need ML-DSA and cannot be approved for the everyday key.",
 };
 const VERIFIER_ERRORS: Record<number, string> = {
   1: "ML-DSA key data must be 33 bytes.",
