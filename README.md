@@ -1,5 +1,7 @@
 # LATTICE
 
+[![Tests](https://github.com/drained69/LATTICE/actions/workflows/tests.yml/badge.svg)](https://github.com/drained69/LATTICE/actions/workflows/tests.yml)
+
 **Post-quantum security for Stellar smart accounts.** Everyday transactions need only an ordinary ed25519 key. An ML-DSA (FIPS 204) key, checked on-chain by the Protocol 30 host functions, is required for anything that could ruin you: upgrading a contract, handing over admin rights, changing your own signers, or moving more than your daily allowance.
 
 If your everyday key is phished, leaked or someday broken by a quantum computer, the thief can spend at most your allowance in any 24 hours and call the functions you approved for that key. Everything else needs the ML-DSA key: they cannot withdraw your DeFi positions, take over the protocols you administer, or remove LATTICE.
@@ -170,6 +172,8 @@ npm test   # cargo test --workspace (57 tests) + SDK tests (36)
 - `lattice-guard`: 31 policy unit tests, including unapproved calls under any name, and a thief who spends whenever possible for three days without ever exceeding the limit in any window.
 - `integration-tests`: 16 end-to-end tests with real signatures, including accounts and signatures made by the TypeScript SDK: everyday payments, an over-limit payment, a stolen key trying to upgrade, an attacker's own ML-DSA key, signer tampering, lockdown, limit changes, replay, recovery with a backup key, and an existing account adopting LATTICE in place.
 - SDK and CLI: 36 tests (exact amounts, interrupted recoveries, RPC servers that lag behind, never losing track of an account, refusing to sign calls a dishonest RPC server adds, XDR map ordering, auth digest, ML-DSA vectors, key files, and the scanner's refusal to pass what it cannot verify).
+
+GitHub Actions runs all of these on every push, along with formatting and lint checks and a build of the web app ([`tests.yml`](.github/workflows/tests.yml)). The live testnet demo is not part of it, because it depends on testnet being up.
 
 The Rust tests need Rust 1.97.0, which `rust-toolchain.toml` selects. To rebuild the wasm, run `./scripts/build.sh` with Stellar CLI 30.0.1.
 
