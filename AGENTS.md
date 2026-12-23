@@ -16,7 +16,7 @@ npm run setup && npm run demo
 
 It takes 2 to 4 minutes, depending on testnet, and needs internet access to `soroban-testnet.stellar.org`, `horizon-testnet.stellar.org` and `friendbot.stellar.org`.
 
-Web app (scanner + interactive console): `npm run web`, then open http://localhost:5173.
+Web app (scanner + interactive console): https://lattice-stellar.vercel.app, or `npm run web` and open http://localhost:5173.
 
 ## Setup
 

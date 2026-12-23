@@ -8,3 +8,4 @@ dist/
 .stellar/
 .lattice/
 test_snapshots/
+.vercel

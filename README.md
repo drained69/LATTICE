@@ -8,7 +8,9 @@ If your everyday key is phished, leaked or someday broken by a quantum computer,
 
 > Built for **Stellar Hacks: Full Orbit** on Protocol 30 "Bell" (soroban-sdk 30.0.0, Stellar CLI 30.0.1, JS SDK 17.x). It is [live on testnet](#live-on-testnet), with contract IDs and transaction hashes.
 
-**Try it** (Node 22.12+, no secrets or Rust needed):
+**Try it in your browser:** [lattice-stellar.vercel.app](https://lattice-stellar.vercel.app). Scan any testnet address, or deploy your own account and attack it. Nothing to install, no wallet needed.
+
+**Or run it yourself** (Node 22.12+, no secrets or Rust needed):
 
 ```bash
 npm run setup && npm run demo   # the whole story on testnet, 2–4 minutes
@@ -117,7 +119,7 @@ npm run web        # web app on http://localhost:5173
 
 `npm run demo` runs against the testnet contracts listed in `deployments/testnet.json`. It creates and funds a throwaway fee payer through friendbot, deploys a fresh LATTICE account and a demo protocol, then plays out everyday use, an attack with a stolen key, lockdown, and recovery with a backup key after both keys are lost. Every line is a real testnet transaction with an explorer link.
 
-In the web app:
+In the web app, at [lattice-stellar.vercel.app](https://lattice-stellar.vercel.app) or on your computer:
 - **Scan**: paste any `G…` or `C…` address, or click an example (testnet USDC, its issuer, native XLM, the demo protocol, the demo account).
 - **Try it**: generate keys, deploy your own LATTICE account, then try each action. Red buttons are attacks with the stolen everyday key; they should all be blocked.
 
@@ -257,6 +259,7 @@ web/src/            Vite web app
   console.ts        interactive console
 deployments/        testnet contract IDs
 scripts/build.sh    rebuild all wasm
+vercel.json         hosting settings for the web app
 AGENTS.md           short instructions for AI agents and judges
 SECURITY.md         threat model, guarantees and review findings
 ```

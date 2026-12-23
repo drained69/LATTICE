@@ -168,7 +168,7 @@ h2 { font-size: clamp(26px, 3.2vw, 36px); letter-spacing: -0.02em; margin: 0 0 1
 .log-head { display: flex; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); font: 600 12px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .link { background: none; border: 0; color: var(--ink-3); font-size: 12px; text-decoration: underline; padding: 0; }
 .log { list-style: none; margin: 0; padding: 6px 16px 12px; overflow: auto; }
-.log li { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; display: grid; grid-template-columns: 20px 1fr; gap: 8px; }
+.log li { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .log li:last-child { border-bottom: 0; }
 .log .icon { font-weight: 800; }
 .log .ok .icon { color: var(--mint); }
@@ -203,7 +203,7 @@ h2 { font-size: clamp(26px, 3.2vw, 36px); letter-spacing: -0.02em; margin: 0 0 1
 .footer { max-width: 1120px; margin: 0 auto; padding: 28px clamp(16px, 4vw, 32px) 48px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); border-top: 1px solid var(--line); }
 
 @media (max-width: 900px) {
-  .console { grid-template-columns: 1fr; }
+  .console { grid-template-columns: minmax(0, 1fr); }
   .log-wrap { position: static; max-height: 420px; }
   .cards { grid-template-columns: 1fr; }
   .status { grid-template-columns: repeat(2, 1fr); }
