@@ -1,11 +1,27 @@
+# Build output
 target/
 node_modules/
 dist/
+test_snapshots/
+*.tsbuildinfo
+
+# Keys and local settings: never commit these
+.lattice/
+.stellar/
 .env
 .env.*
 !.env.example
-*.log
-.stellar/
-.lattice/
-test_snapshots/
+*backup*.json
+*.pem
+
+# Local tools and logs
 .vercel
+.claude/
+.vscode/
+.idea/
+.DS_Store
+*.log
+
+# Submission media, kept out of the repository
+/video/
+/docs/images/logo.png

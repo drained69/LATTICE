@@ -376,7 +376,7 @@ The contracts, CLI, scanner and web app all work on testnet with real signatures
 
 ```
 contracts/          Soroban contracts (Rust) + integration tests
-wasm/               compiled contracts (committed so judges don't need Rust)
+wasm/               compiled contracts (committed, so you can run everything without Rust)
 sdk/src/            TypeScript SDK
   client.ts         deploying, transactions, signing, backup and recovery
   auth.ts           checks what the owner is asked to sign
@@ -391,7 +391,7 @@ web/src/            Vite web app
 deployments/        testnet contract IDs
 scripts/build.sh    rebuild all wasm
 vercel.json         hosting settings for the web app
-AGENTS.md           short instructions for AI agents and judges
+AGENTS.md           short instructions for judges and AI agents
 SECURITY.md         threat model, guarantees and review findings
 ```
 
